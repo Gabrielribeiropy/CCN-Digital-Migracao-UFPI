@@ -4,7 +4,7 @@ import { changeOwnPassword, UserInputError, validateUser } from '../api/_lib/adm
 import { allowedChanges } from '../api/admin/config.mjs';
 import recoveryHandler from '../api/admin/recovery.mjs';
 import { randomUUID } from 'node:crypto';
-import { authenticateUser, createUser, invalidateUserSessions, issueAccessToken, consumeAccessToken } from '../api/_lib/admin-users.mjs';
+import { authenticateUser, createUser, deleteUser, revokeUserSessions, issueAccessToken, consumeAccessToken } from '../api/_lib/admin-users.mjs';
 import { query } from '../api/_lib/postgres-store.mjs';
 
 test('contas exigem dados válidos e área para editor', () => {
@@ -44,7 +44,7 @@ test('recuperação informa indisponibilidade sem PostgreSQL e SMTP', async () =
   }
 });
 
-test('redefinição do autenticador revoga senha anterior e exige link único para nova senha', { skip: !process.env.CCN_TEST_DATABASE_URL }, async () => {
+test('link de senha é de uso único e revogar sessões preserva a senha', { skip: !process.env.CCN_TEST_DATABASE_URL }, async () => {
   const previous = process.env.DATABASE_URL;
   process.env.DATABASE_URL = process.env.CCN_TEST_DATABASE_URL;
   const suffix = randomUUID().slice(0, 8);
@@ -53,13 +53,17 @@ test('redefinição do autenticador revoga senha anterior e exige link único pa
     id = await createUser({ name:'Teste Recuperação', username:`mfa.${suffix}`, email:`mfa.${suffix}@ufpi.edu.br`, sector:'Teste', role:'viewer', areas:[] });
     const firstToken = await issueAccessToken(id, 'invite');
     assert.equal(await consumeAccessToken(firstToken, 'senha-inicial-segura-123'), true);
+    const version = await revokeUserSessions(id);
+    assert.equal(typeof version, 'number');
+    assert.equal(await revokeUserSessions(id), version + 1);
     assert.equal((await authenticateUser(`mfa.${suffix}`, 'senha-inicial-segura-123'))?.id, id);
-    assert.equal(await invalidateUserSessions(id), true);
-    assert.equal(await authenticateUser(`mfa.${suffix}`, 'senha-inicial-segura-123'), null);
     const resetToken = await issueAccessToken(id, 'reset');
     assert.equal(await consumeAccessToken(resetToken, 'senha-nova-segura-456'), true);
     assert.equal(await consumeAccessToken(resetToken, 'outra-senha-segura-789'), false);
     assert.equal((await authenticateUser(`mfa.${suffix}`, 'senha-nova-segura-456'))?.id, id);
+    assert.equal(await deleteUser(id), true);
+    assert.equal(await deleteUser(id), false);
+    id = null;
   } finally {
     if (id) await query('DELETE FROM ccn_admin_users WHERE id=$1', [id]);
     if (previous === undefined) delete process.env.DATABASE_URL; else process.env.DATABASE_URL = previous;

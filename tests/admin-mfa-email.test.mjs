@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { createEmailRecoveryCode, resetMfa, useEmailRecoveryCode } from '../api/_lib/admin-mfa.mjs';
+import { checkMfaResetLink, consumeMfaResetLink, createEmailRecoveryCode, createMfaResetLink, resetMfa, useEmailRecoveryCode } from '../api/_lib/admin-mfa.mjs';
 import { institutionalMessage } from '../api/_lib/institutional-mail.mjs';
 
 function withMemoryStore(run) {
@@ -49,6 +49,25 @@ test('redefinir o autenticador descarta o código por e-mail pendente', withMemo
   const code = await createEmailRecoveryCode(identity);
   await resetMfa(identity);
   assert.equal(await useEmailRecoveryCode(identity, code), false);
+}));
+
+const userId = '00000000-0000-4000-8000-000000000001';
+
+test('link para trocar autenticador: conferir não gasta, usar gasta, outro link invalida o anterior', withMemoryStore(async () => {
+  const first = await createMfaResetLink(userId);
+  assert.equal(await checkMfaResetLink(first), userId);
+  assert.equal(await checkMfaResetLink(first), userId);
+  const second = await createMfaResetLink(userId);
+  assert.equal(await checkMfaResetLink(first), null);
+  assert.equal(await consumeMfaResetLink(second), userId);
+  assert.equal(await consumeMfaResetLink(second), null);
+}));
+
+test('link para trocar autenticador recusa formato inválido ou segredo trocado', withMemoryStore(async () => {
+  const token = await createMfaResetLink(userId);
+  const [id, secret] = token.split('.');
+  assert.equal(await checkMfaResetLink(`${id}.${secret.slice(0, -1)}${secret.endsWith('A') ? 'B' : 'A'}`), null);
+  for (const bad of ['', 'abc', `${id}`, `${id}.curto`, null, 42]) assert.equal(await checkMfaResetLink(bad), null);
 }));
 
 test('e-mail institucional escapa HTML e traz versão em texto', () => {

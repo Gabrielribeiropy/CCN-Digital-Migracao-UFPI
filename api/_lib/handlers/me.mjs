@@ -13,9 +13,9 @@ export default async function handler(request, response) {
         profile: profile || { name: actor.role === 'developer' ? 'Desenvolvedor' : 'Administrador', username: actor.role === 'developer' ? process.env.CCN_DEVELOPER_USERNAME || '' : process.env.CCN_ADMIN_USERNAME || 'admin', email: null, sector: null } });
     } catch { return response.status(503).json({ error: 'Não foi possível carregar sua conta.' }); }
   }
-  if (request.method !== 'PATCH') return response.status(405).json({ error: 'Método não permitido.' });
+  if (!['PATCH', 'POST'].includes(request.method)) return response.status(405).json({ error: 'Método não permitido.' });
   if (!sameOrigin(request)) return response.status(403).json({ error: 'Origem não permitida.' });
-  if (!actor.id) return response.status(403).json({ error: 'Esta senha é administrada na hospedagem institucional.' });
+  if (!actor.id) return response.status(403).json({ error: 'A senha da conta principal é definida no servidor.' });
   try {
     const attempt = await limitAdminRequest(request, 'own-password', 5, 900);
     if (!attempt.allowed) return response.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });

@@ -23,8 +23,7 @@ const views = {
   restricted: ['SISTEMAS', 'Acesso restrito', 'Gerencie os sistemas destinados ao público autorizado.'],
   council: ['GESTÃO', 'Conselho Departamental', 'Cadastre a composição e os avisos de término de mandato.'],
   news: ['COMUNICAÇÃO', 'Notícias', 'Acompanhe o portal oficial e publique notícias pelo painel.'],
-  settings: ['APLICATIVO', 'Configurações', 'Contatos da página Sobre e atualização Android.'],
-  users: ['ADMINISTRAÇÃO', 'Usuários e permissões', 'Gerencie o acesso da secretaria e dos demais setores.'],
+  settings: ['PAINEL', 'Configurações', 'Sua conta, os usuários do painel e os dados do aplicativo.'],
   diagnostics: ['DESENVOLVEDOR', 'Funcionamento', 'Verifique os componentes e baixe um relatório técnico.'],
 };
 const coreLinks = [
@@ -94,7 +93,7 @@ async function request(path, options = {}) {
   const response = await fetch(path, { credentials: 'same-origin', headers: { 'content-type': 'application/json', ...(options.headers || {}) }, ...options });
   const body = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const error = new Error(body.error || 'Não foi possível concluir.');
+    const error = new Error(body.error || `O servidor não concluiu a operação (código ${response.status}). Tente de novo; se continuar, avise o suporte técnico.`);
     error.secondFactorRequired = body.secondFactorRequired === true;
     throw error;
   }
@@ -224,12 +223,40 @@ function filterCouncil() {
   });
 }
 
+// Configurações (com "Minha conta") fica aberta a todos; as demais áreas seguem o perfil.
+function viewAllowed(view) {
+  if (!views[view]) return false;
+  if (currentRole === 'developer') return ['diagnostics', 'settings'].includes(view);
+  if (view === 'diagnostics') return false;
+  if (['editor', 'viewer'].includes(currentRole)) return ['overview', 'settings'].includes(view) || allowedAreas.includes(view);
+  return true;
+}
+
+let settingsTab = 'account';
+const settingsTabAllowed = tab => tab === 'account' || (tab === 'users' ? currentRole === 'admin' : currentRole !== 'developer' && (currentRole === 'admin' || allowedAreas.includes('settings')));
+function clearAccountSecrets() {
+  document.querySelector('#account-mfa-secret').textContent = '';
+  clearMfaQr('#account-mfa-secret');
+  document.querySelector('#account-mfa-confirm').hidden = true;
+  document.querySelector('#account-mfa-backup-codes').textContent = '';
+  document.querySelector('#account-mfa-backup').hidden = true;
+}
+function showSettingsTab(tab) {
+  if (!settingsTabAllowed(tab)) tab = 'account';
+  if (settingsTab === 'account' && tab !== 'account') clearAccountSecrets();
+  settingsTab = tab;
+  document.querySelectorAll('[data-settings-tab]').forEach(button => {
+    button.hidden = !settingsTabAllowed(button.dataset.settingsTab);
+    button.setAttribute('aria-selected', String(button.dataset.settingsTab === tab));
+  });
+  document.querySelectorAll('[data-settings-panel]').forEach(section => { section.hidden = section.dataset.settingsPanel !== tab; });
+  document.querySelector('#account-tour-card').hidden = currentRole === 'developer' || !tourFits();
+  if (tab === 'users') void loadUsers();
+  if (tab === 'account') void loadMfaStatus();
+}
+
 function showView(view) {
-  if (!views[view]) return;
-  if (currentRole === 'developer' && view !== 'diagnostics') return;
-  if (currentRole !== 'developer' && view === 'diagnostics') return;
-  if (['users'].includes(view) && currentRole !== 'admin') return;
-  if (['editor', 'viewer'].includes(currentRole) && !['overview', 'users'].includes(view) && !allowedAreas.includes(view)) return;
+  if (!viewAllowed(view)) return;
   activeView = view;
   document.querySelectorAll('[data-view-panel]').forEach(section => { section.hidden = section.dataset.viewPanel !== view; });
   document.querySelectorAll('#panel-nav [data-view]').forEach(button => {
@@ -243,7 +270,7 @@ function showView(view) {
   document.querySelector('#view-title').textContent = title;
   document.querySelector('#view-description').textContent = description;
   document.querySelector('#breadcrumb-current').textContent = title;
-  if (view === 'users') void loadUsers();
+  if (view === 'settings') showSettingsTab(settingsTab);
   window.scrollTo({ top:0, behavior:'instant' });
 }
 
@@ -312,13 +339,13 @@ async function openPanel(identity = {}) {
   panel.hidden = false;
   document.body.classList.add('panel-open');
   document.querySelector('#logout').hidden = false;
-  document.querySelector('.sidebar-account span:last-child').textContent = currentRole === 'admin' ? 'Administrador' : currentRole === 'editor' ? 'Editor de setor' : 'Consulta';
-  document.querySelectorAll('#panel-nav [data-view]').forEach(button => { button.hidden = button.dataset.view === 'diagnostics' || (['users'].includes(button.dataset.view) && currentRole !== 'admin') || (['editor', 'viewer'].includes(currentRole) && !['overview', 'users'].includes(button.dataset.view) && !allowedAreas.includes(button.dataset.view)); });
-  document.querySelectorAll('[data-account-go]').forEach(button => { button.hidden = (button.dataset.accountGo === 'users' && currentRole !== 'admin') || (['editor', 'viewer'].includes(currentRole) && button.dataset.accountGo !== 'overview' && !allowedAreas.includes(button.dataset.accountGo)); });
+  document.querySelectorAll('#panel-nav [data-view]').forEach(button => { button.hidden = !viewAllowed(button.dataset.view); });
   if (!result.storage.persistent) say(message, 'Não foi possível acessar os dados do painel. Tente novamente mais tarde.', 'error');
   if (currentRole === 'viewer') {
     document.querySelector('#config-form').classList.add('read-only');
     document.querySelectorAll('#config-form input, #config-form textarea, #config-form select, #config-form button').forEach(control => { control.disabled = true; });
+    // A própria conta (senha, autenticador, tutorial) continua utilizável no perfil de consulta.
+    document.querySelectorAll('.settings-tabs button, [data-settings-panel="account"] input, [data-settings-panel="account"] button').forEach(control => { control.disabled = false; });
   }
   setDirty(false);
   showView(activeView);
@@ -330,17 +357,16 @@ async function openPanel(identity = {}) {
 
 // Tutorial de primeiro acesso: apresenta cada área que a pessoa pode usar. Fica salvo por conta neste navegador.
 const tourSteps = [
-  { kicker:'BEM-VINDO', icon:'#i-grid', title:'Conheça o painel do CCN Digital', text:'Tudo o que você altera aqui aparece no aplicativo CCN Digital, usado por estudantes, professores e servidores. Em poucos passos, mostramos para que serve cada área.', tips:['Use “Próximo” e “Voltar” para navegar ou “Pular tutorial” para começar já.', 'Você pode rever este tutorial quando quiser em “Ver tutorial”, no menu.'] },
+  { kicker:'BEM-VINDO', icon:'#i-grid', title:'Conheça o painel do CCN Digital', text:'Tudo o que você altera aqui aparece no aplicativo CCN Digital, usado por estudantes, professores e servidores. Em poucos passos, mostramos para que serve cada área.', tips:['Use “Próximo” e “Voltar” para navegar ou “Pular tutorial” para começar já.', 'Você pode rever este tutorial em Configurações › Minha conta.'] },
   { view:'overview', title:'Visão geral', text:'É a página inicial do painel. Mostra um resumo do conteúdo do aplicativo e atalhos para as áreas que você pode editar.', tips:['A busca no topo encontra rapidamente uma página ou um link.', 'O sino mostra os mandatos do Conselho que estão perto do fim.'] },
+  { view:'news', title:'Notícias', text:'As notícias do portal oficial da UFPI chegam sozinhas. Aqui você publica notícias próprias e pode ocultar ou destacar notícias oficiais.', tips:['A notícia destacada aparece no começo do carrossel do aplicativo.'] },
   { view:'home', title:'Início do app', text:'Define os cards que aparecem na primeira tela do aplicativo, a ordem deles e o link da localização do CCN.', tips:['Deixe ativos só os cards que fazem sentido no momento.'] },
   { view:'pages', title:'Páginas e busca', text:'Reúne os links de cada setor, como coordenações, departamentos e documentos, que as pessoas encontram nas páginas e na busca do app.', tips:['Para cada link, escolha se ele abre dentro do aplicativo ou no navegador.', 'Ao cadastrar um link, você também pode criar um setor novo.'] },
+  { view:'council', title:'Conselho Departamental', text:'Cadastra a composição do Conselho por setor, com o mandato de cada integrante.', tips:['Quando faltam 30 dias ou menos para o fim de um mandato, o aviso aparece no sino.', 'Você escolhe em que lugar do aplicativo o Conselho é exibido.'] },
   { view:'services', title:'Serviços', text:'Organiza reservas, solicitações e outros serviços oferecidos pelo CCN.', tips:['Mantenha ativos apenas os serviços disponíveis no momento.'] },
   { view:'restricted', title:'Acesso restrito', text:'Lista os sistemas destinados ao público autorizado, exibidos na área Acesso restrito do aplicativo.', tips:['Confira se cada endereço está correto antes de salvar.'] },
-  { view:'council', title:'Conselho Departamental', text:'Cadastra a composição do Conselho por setor, com o mandato de cada integrante.', tips:['Quando faltam 30 dias ou menos para o fim de um mandato, o aviso aparece no sino.', 'Você escolhe em que lugar do aplicativo o Conselho é exibido.'] },
-  { view:'news', title:'Notícias', text:'As notícias do portal oficial da UFPI chegam sozinhas. Aqui você publica notícias próprias e pode ocultar ou destacar notícias oficiais.', tips:['A notícia destacada aparece no começo do carrossel do aplicativo.'] },
-  { view:'users', title:'Usuários e permissões', text:'Cadastra as pessoas que usam o painel e define o que cada uma pode fazer.', tips:['Administrador vê tudo. Editor de setor edita só as áreas marcadas. Somente consulta apenas visualiza.', 'Se alguém perder o autenticador, use “Redefinir autenticador” na lista.'] },
-  { view:'settings', title:'Configurações', text:'Atualiza os contatos exibidos na página Sobre do aplicativo e o aviso de nova versão para Android.', tips:['Os contatos são apenas informativos: não mudam quem recebe e-mails do sistema.'] },
-  { kicker:'ÚLTIMO PASSO', icon:'#i-arrow', title:'Salve para publicar no aplicativo', text:'Quando você altera algo, aparece a barra “Alterações não salvas”. Clique em “Salvar alterações” para a mudança chegar ao aplicativo.', tips:['Mensagens em vermelho explicam o que precisa ser corrigido; em verde, deu tudo certo.', 'No ícone de pessoa, no topo, ficam “Alterar senha” e “Segurança da conta”.'] },
+  { view:'settings', title:'Configurações', text:'Reúne a sua conta (senha, autenticador e este tutorial), os usuários do painel e os dados do aplicativo: contatos da página Sobre e atualização Android.', tips:['Em “Usuários e permissões”, o administrador cadastra pessoas: Administrador vê tudo, Editor de setor edita só as áreas marcadas e Somente consulta apenas visualiza.', 'Se alguém perder o autenticador, gere um link: a pessoa confirma a própria senha e cadastra outro.'] },
+  { kicker:'ÚLTIMO PASSO', icon:'#i-arrow', title:'Salve para publicar no aplicativo', text:'Quando você altera algo, aparece a barra “Alterações não salvas”. Clique em “Salvar alterações” para a mudança chegar ao aplicativo.', tips:['Mensagens em vermelho explicam o que precisa ser corrigido; em verde, deu tudo certo.', 'Senha e autenticador ficam em Configurações › Minha conta (ou no ícone de pessoa, no topo).'] },
 ];
 let tourIndex = 0;
 let tourActive = [];
@@ -354,11 +380,10 @@ function navButton(view) { return document.querySelector(`#panel-nav [data-view=
 function openTour() {
   tourActive = tourSteps.filter(step => !step.view || (navButton(step.view) && !navButton(step.view).hidden));
   if (currentRole === 'viewer') {
-    tourActive[tourActive.length - 1] = { kicker:'ÚLTIMO PASSO', icon:'#i-eye', title:'Seu perfil é de consulta', text:'Você pode ver todas as áreas liberadas, mas não alterar o conteúdo. Se precisar editar algo, peça a um administrador para mudar seu perfil.', tips:['No ícone de pessoa, no topo, ficam “Alterar senha” e “Segurança da conta”.'] };
+    tourActive[tourActive.length - 1] = { kicker:'ÚLTIMO PASSO', icon:'#i-eye', title:'Seu perfil é de consulta', text:'Você pode ver todas as áreas liberadas, mas não alterar o conteúdo. Se precisar editar algo, peça a um administrador para mudar seu perfil.', tips:['Senha e autenticador ficam em Configurações › Minha conta (ou no ícone de pessoa, no topo).'] };
   }
   tourIndex = 0;
   tourReturnFocus = document.activeElement;
-  document.querySelector('#account-menu').hidden = true;
   document.querySelector('#tour').hidden = false;
   document.body.classList.add('tour-open');
   renderTour();
@@ -419,9 +444,7 @@ async function openDeveloperPanel() {
   panel.hidden = false;
   document.body.classList.add('panel-open');
   document.querySelector('#logout').hidden = false;
-  document.querySelector('.sidebar-account span:last-child').textContent = 'Desenvolvedor';
-  document.querySelectorAll('[data-tour-open]').forEach(button => { button.hidden = true; });
-  document.querySelectorAll('#panel-nav [data-view]').forEach(button => { button.hidden = button.dataset.view !== 'diagnostics'; });
+  document.querySelectorAll('#panel-nav [data-view]').forEach(button => { button.hidden = !viewAllowed(button.dataset.view); });
   document.querySelector('#save-bar').hidden = true;
   showView('diagnostics');
   void loadAccount();
@@ -431,15 +454,18 @@ async function openDeveloperPanel() {
 async function loadAccount() {
   try {
     const account = await request('/api/admin/me');
-    document.querySelector('#account-name').textContent = account.profile?.name || 'Minha conta';
-    document.querySelector('#account-role').textContent = account.role === 'developer' ? 'Desenvolvedor' : account.role === 'editor' ? 'Editor de setor' : account.role === 'viewer' ? 'Somente consulta' : 'Administrador';
+    const role = account.role === 'developer' ? 'Desenvolvedor' : account.role === 'editor' ? 'Editor de setor' : account.role === 'viewer' ? 'Somente consulta' : 'Administrador';
+    const name = account.profile?.name || role;
+    document.querySelector('#account-name').textContent = name;
+    // Sem repetir "Administrador" quando o nome da conta já é o próprio perfil.
+    document.querySelector('#account-role').textContent = name === role ? '' : role;
     document.querySelector('#account-email').textContent = account.profile?.email || account.profile?.username || '';
-    document.querySelector('#account-password').disabled = account.legacy === true;
-    document.querySelector('#account-managed').hidden = account.legacy !== true;
+    // A conta principal tem a senha definida no servidor; as demais trocam a senha aqui.
+    document.querySelector('#account-password-card').hidden = account.legacy === true;
   } catch {
     document.querySelector('#account-name').textContent = 'Minha conta';
     document.querySelector('#account-role').textContent = 'Dados indisponíveis agora';
-    document.querySelector('#account-password').disabled = true;
+    document.querySelector('#account-password-card').hidden = true;
   }
 }
 
@@ -697,10 +723,7 @@ document.querySelector('#panel-nav').addEventListener('click', event => { const 
 document.querySelector('#panel-search').addEventListener('input', event => {
   const term = event.target.value.trim().toLocaleLowerCase('pt-BR');
   document.querySelectorAll('#panel-nav [data-view]').forEach(button => {
-    if (currentRole === 'developer' && button.dataset.view !== 'diagnostics') return;
-    if (button.dataset.view === 'diagnostics' && currentRole !== 'developer') return;
-    if (['users'].includes(button.dataset.view) && currentRole !== 'admin') return;
-    if (['editor', 'viewer'].includes(currentRole) && !['overview', 'users'].includes(button.dataset.view) && !allowedAreas.includes(button.dataset.view)) return;
+    if (!viewAllowed(button.dataset.view)) return;
     button.hidden = Boolean(term) && !button.textContent.toLocaleLowerCase('pt-BR').includes(term);
   });
 });
@@ -728,7 +751,7 @@ document.querySelector('#council-members').addEventListener('click', (event) => 
   render();
   setDirty(true);
 });
-form.addEventListener('input', event => { if (!event.target.closest('#user-editor, #mfa-reset-panel') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true); });
+form.addEventListener('input', event => { if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true); });
 form.addEventListener('change', event => {
   if (event.target.matches('[data-link-group]')) {
     const id = event.target.dataset.linkGroup;
@@ -736,7 +759,7 @@ form.addEventListener('change', event => {
     wrapper.hidden = event.target.value !== '__new__';
     if (!wrapper.hidden) wrapper.querySelector('input')?.focus();
   }
-  if (!event.target.closest('#user-editor, #mfa-reset-panel') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true);
+  if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true);
 });
 form.addEventListener('submit', async event => {
   event.preventDefault();
@@ -747,7 +770,7 @@ form.addEventListener('submit', async event => {
     readFormIntoConfig();
     const pendingName = document.querySelector('[data-link-group] option[value="__new__"]:checked')?.closest('select')?.parentElement?.nextElementSibling?.querySelector('input');
     if (pendingName && !pendingName.value.trim()) throw new Error('Informe o nome do novo setor antes de salvar.');
-    const result = await request('/api/admin/config', { method:'PUT', body:JSON.stringify({ newsEnabled:config.newsEnabled, newsPresentation:config.newsPresentation, manualNews:config.manualNews, homeCards:config.homeCards, pageGroupOrder:config.pageGroupOrder, hiddenPageGroups:config.hiddenPageGroups, integratedLinks:config.integratedLinks, removedLinkIds:[...removedLinks.keys()], appUpdate:config.appUpdate, aboutContacts:config.aboutContacts, council:config.council }) });
+    const result = await request('/api/admin/config', { method:'POST', body:JSON.stringify({ newsEnabled:config.newsEnabled, newsPresentation:config.newsPresentation, manualNews:config.manualNews, homeCards:config.homeCards, pageGroupOrder:config.pageGroupOrder, hiddenPageGroups:config.hiddenPageGroups, integratedLinks:config.integratedLinks, removedLinkIds:[...removedLinks.keys()], appUpdate:config.appUpdate, aboutContacts:config.aboutContacts, council:config.council }) });
     config = result.config;
     removedLinks.clear();
     render();
@@ -922,14 +945,6 @@ async function signOut() {
   location.reload();
 }
 document.querySelector('#logout').addEventListener('click', signOut);
-document.querySelectorAll('[data-account-go]').forEach(button => button.addEventListener('click', () => {
-  const view = button.dataset.accountGo;
-  if ((view === 'users' && currentRole !== 'admin') || (['editor', 'viewer'].includes(currentRole) && view !== 'overview' && !allowedAreas.includes(view))) return;
-  closeAccountMenu();
-  showView(view);
-}));
-const accountToggle = document.querySelector('#account-toggle');
-const accountMenu = document.querySelector('#account-menu');
 const notificationsToggle = document.querySelector('#notifications-toggle');
 const notificationsPanel = document.querySelector('#notifications-panel');
 document.querySelector('#notifications-list').addEventListener('click', async event => {
@@ -958,112 +973,90 @@ document.addEventListener('click', event => {
   }
 });
 setInterval(() => { if (!panel.hidden && currentRole !== 'developer') void loadNotifications(); }, 60 * 60 * 1000);
-function closeAccountMenu() {
-  accountMenu.hidden = true;
-  accountToggle.setAttribute('aria-expanded', 'false');
-  document.querySelector('#account-password-form').hidden = true;
-  document.querySelector('#account-mfa-panel').hidden = true;
-  document.querySelector('#account-mfa-secret').textContent = '';
-  clearMfaQr('#account-mfa-secret');
-  document.querySelector('#account-mfa-confirm').hidden = true;
-  document.querySelector('#account-mfa-backup-codes').textContent = '';
-  document.querySelector('#account-mfa-backup').hidden = true;
-}
-accountToggle.addEventListener('click', () => {
-  accountMenu.hidden = !accountMenu.hidden;
-  accountToggle.setAttribute('aria-expanded', String(!accountMenu.hidden));
+document.querySelectorAll('[data-settings-tab]').forEach(button => button.addEventListener('click', () => showSettingsTab(button.dataset.settingsTab)));
+document.querySelector('#account-open').addEventListener('click', () => { showView('settings'); showSettingsTab('account'); });
+// Blocos dentro do formulário principal: Enter aciona o botão do bloco, não "Salvar alterações".
+form.addEventListener('keydown', event => {
+  const group = event.target.closest('[data-enter]');
+  if (event.key !== 'Enter' || !group || event.target.tagName !== 'INPUT') return;
+  event.preventDefault();
+  document.querySelector(group.dataset.enter).click();
 });
-document.addEventListener('click', event => { if (!event.target.closest('.account-menu-wrap')) closeAccountMenu(); });
-document.addEventListener('keydown', event => { if (event.key === 'Escape') closeAccountMenu(); });
-document.querySelector('#account-password').addEventListener('click', () => {
-  const passwordForm = document.querySelector('#account-password-form');
-  passwordForm.hidden = !passwordForm.hidden;
-  document.querySelector('#account-password-message').textContent = '';
-  if (!passwordForm.hidden) passwordForm.elements.currentPassword.focus();
-});
-document.querySelector('#account-mfa').addEventListener('click', async () => {
-  const section = document.querySelector('#account-mfa-panel');
-  section.hidden = !section.hidden;
-  if (section.hidden) return;
+
+async function loadMfaStatus() {
   const status = document.querySelector('#account-mfa-status');
-  status.textContent = 'Verificando a segurança da conta…';
+  say(status, 'Verificando o autenticador…');
   try {
     const result = await request('/api/admin/mfa');
-    status.textContent = result.enabled ? 'Autenticador ativo. Para trocá-lo, confirme senha e código atual ou de recuperação.'
+    say(status, result.enabled ? 'Autenticador ativo. Para trocar de celular, confirme a senha e um código atual ou de recuperação.'
       : result.available ? 'Cadastre um autenticador para proteger seu próximo login.'
-      : 'A TI precisa configurar a chave privada de MFA no servidor.';
-    document.querySelector('#account-mfa-begin').hidden = !result.available;
+      : 'A TI precisa configurar a chave privada de autenticação no servidor.');
+    document.querySelector('#account-mfa-begin').hidden = !result.available || !document.querySelector('#account-mfa-confirm').hidden;
     document.querySelector('#account-mfa-proof').hidden = !result.enabled;
-    document.querySelector('#account-mfa-proof input').required = result.enabled;
-    document.querySelector('#account-mfa-begin button').textContent = result.enabled ? 'Trocar autenticador' : 'Cadastrar autenticador';
-    document.querySelector('#account-mfa-confirm').hidden = true;
-    document.querySelector('#account-mfa-backup').hidden = true;
+    document.querySelector('#account-mfa-start').textContent = result.enabled ? 'Trocar autenticador' : 'Cadastrar autenticador';
   } catch (error) { say(status, error.message, 'error'); }
-});
-document.querySelector('#account-mfa-begin').addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
+}
+document.querySelector('#account-mfa-start').addEventListener('click', async () => {
   const status = document.querySelector('#account-mfa-message');
+  const password = document.querySelector('#account-mfa-password');
+  const proof = document.querySelector('#account-mfa-proof-code');
+  if (!password.value) { say(status, 'Informe a senha atual.', 'error'); password.focus(); return; }
   say(status, '');
   try {
-    const result = await request('/api/admin/mfa', { method:'POST', body:JSON.stringify({ action:'begin', password:form.elements.password.value, proofCode:form.elements.proofCode.value.trim() }) });
-    form.reset();
+    const result = await request('/api/admin/mfa', { method:'POST', body:JSON.stringify({ action:'begin', password:password.value, proofCode:proof.value.trim() }) });
+    password.value = '';
+    proof.value = '';
     document.querySelector('#account-mfa-secret').textContent = result.secret;
     showMfaQr('#account-mfa-secret', result.qrDataUrl);
-    document.querySelector('#account-mfa-confirm > p').textContent = 'Escaneie o QR Code no autenticador e confirme com o código gerado.';
+    document.querySelector('#account-mfa-begin').hidden = true;
     document.querySelector('#account-mfa-confirm').hidden = false;
-    say(status, 'Insira a chave no autenticador e confirme com o código gerado.');
+    document.querySelector('#account-mfa-code').focus();
   } catch (error) { say(status, error.message, 'error'); }
 });
-document.querySelector('#account-mfa-code-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.currentTarget;
+document.querySelector('#account-mfa-confirm-button').addEventListener('click', async () => {
   const status = document.querySelector('#account-mfa-message');
+  const code = document.querySelector('#account-mfa-code');
   try {
-    const result = await request('/api/admin/mfa', { method:'POST', body:JSON.stringify({ action:'confirm', code:form.elements.code.value.trim() }) });
-    form.reset();
+    const result = await request('/api/admin/mfa', { method:'POST', body:JSON.stringify({ action:'confirm', code:code.value.trim() }) });
+    code.value = '';
     document.querySelector('#account-mfa-secret').textContent = '';
     clearMfaQr('#account-mfa-secret');
     document.querySelector('#account-mfa-confirm').hidden = true;
-    document.querySelector('#account-mfa-begin').hidden = true;
-    document.querySelector('#account-mfa-status').textContent = 'Autenticador ativo. Guarde os novos códigos e entre novamente com o novo fator.';
+    say(document.querySelector('#account-mfa-status'), 'Autenticador ativo. Guarde os novos códigos de recuperação.');
     document.querySelector('#account-mfa-backup-codes').textContent = result.backupCodes.join('\n');
     document.querySelector('#account-mfa-backup').hidden = false;
     say(status, '');
   } catch (error) { say(status, error.message, 'error'); }
 });
-document.querySelector('#account-password-form').addEventListener('submit', async event => {
-  event.preventDefault();
-  const passwordForm = event.currentTarget;
+document.querySelector('#account-password-save').addEventListener('click', async event => {
+  const button = event.currentTarget;
   const status = document.querySelector('#account-password-message');
-  const currentPassword = passwordForm.elements.currentPassword.value;
-  const newPassword = passwordForm.elements.newPassword.value;
-  if (newPassword !== passwordForm.elements.confirmation.value) { say(status, 'As novas senhas não conferem.', 'error'); return; }
-  const saveButton = passwordForm.querySelector('[type="submit"]');
-  saveButton.disabled = true;
-  say(status, '');
+  const fields = ['#account-current-password', '#account-new-password', '#account-confirm-password'].map(id => document.querySelector(id));
+  const [currentPassword, newPassword, confirmation] = fields.map(field => field.value);
+  if (!currentPassword || newPassword.length < 12) { say(status, 'Informe a senha atual e uma nova senha com pelo menos 12 caracteres.', 'error'); return; }
+  if (newPassword !== confirmation) { say(status, 'As novas senhas não conferem.', 'error'); return; }
+  button.disabled = true;
+  say(status, 'Salvando…', 'progress');
   try {
-    await request('/api/admin/me', { method:'PATCH', body:JSON.stringify({ currentPassword, newPassword }) });
-    passwordForm.reset();
-    closeAccountMenu();
-    panel.hidden = true;
-    document.body.classList.remove('panel-open');
+    await request('/api/admin/me', { method:'POST', body:JSON.stringify({ currentPassword, newPassword }) });
+    fields.forEach(field => { field.value = ''; });
+    say(status, '');
     authScreen('login');
-    document.querySelector('#login-message').textContent = 'Senha alterada. Entre novamente.';
+    say(document.querySelector('#login-message'), 'Senha alterada. Entre novamente.', 'success');
   } catch (error) { say(status, error.message, 'error'); }
-  finally { saveButton.disabled = false; }
+  finally { button.disabled = false; }
 });
 document.querySelector('#refresh-diagnostics').addEventListener('click', loadDiagnostics);
 document.querySelector('#download-diagnostics').addEventListener('click', downloadDiagnostics);
 
 const areaLabels = { home:'Início do app', pages:'Páginas e busca', services:'Serviços', restricted:'Acesso restrito', council:'Conselho Departamental', news:'Notícias', settings:'Configurações' };
 function authScreen(id) {
-  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password')]) node.hidden = node.id !== id;
+  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link')]) node.hidden = node.id !== id;
   panel.hidden = true;
   document.body.classList.remove('panel-open');
 }
 function hideAuthScreens() {
-  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password')]) node.hidden = true;
+  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link')]) node.hidden = true;
 }
 let recoveryMode = 'password';
 document.querySelectorAll('[data-recover]').forEach(button => button.addEventListener('click', () => {
@@ -1103,12 +1096,14 @@ document.querySelector('#recovery-form').addEventListener('submit', async event 
     form.reset();
   } catch (error) { say(status, error.message, 'error'); }
 });
-const resetToken = new URLSearchParams(location.hash.slice(1)).get('token');
-if (resetToken) {
+const hashParams = new URLSearchParams(location.hash.slice(1));
+const resetToken = hashParams.get('token');
+const mfaLinkToken = hashParams.get('mfa');
+if (resetToken || mfaLinkToken) {
   history.replaceState(null, '', location.pathname + location.search);
-  authScreen('reset-password');
+  authScreen(resetToken ? 'reset-password' : 'mfa-link');
 }
-if (!resetToken) {
+if (!resetToken && !mfaLinkToken) {
   void request('/api/admin/me').then(identity => {
     if (authFlowStarted) return;
     return identity.role === 'developer' ? openDeveloperPanel() : openPanel(identity);
@@ -1129,6 +1124,24 @@ document.querySelector('#reset-form').addEventListener('submit', async event => 
   } catch (error) { say(status, error.message, 'error'); }
 });
 
+document.querySelector('#mfa-link-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const status = document.querySelector('#mfa-link-message');
+  const button = form.querySelector('[type=submit]');
+  button.disabled = true;
+  say(status, 'Conferindo…', 'progress');
+  try {
+    await request('/api/admin/recovery', { method:'POST', body:JSON.stringify({ action:'mfa-reset', token:mfaLinkToken, password:form.elements.password.value }) });
+    form.reset();
+    say(status, '');
+    authFlowStarted = true;
+    authScreen('mfa-enrollment');
+    void startEnrollment();
+  } catch (error) { say(status, error.message, 'error'); form.elements.password.value = ''; }
+  finally { button.disabled = false; }
+});
+
 async function loadUsers() {
   const list = document.querySelector('#users-list');
   const status = document.querySelector('#users-message');
@@ -1136,10 +1149,14 @@ async function loadUsers() {
   try {
     const result = await request('/api/admin/users');
     mailAvailable = result.mailAvailable === true;
-    list.innerHTML = result.users.length ? result.users.map(user => `<div class="user-row"><div><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.username)} · ${escapeHtml(user.email)}</small></div><span>${escapeHtml(user.sector)}</span><span>${user.role === 'admin' ? 'Administrador' : user.role === 'editor' ? 'Editor de setor' : 'Consulta'}</span><span class="user-status ${user.ready && user.active ? '' : 'pending'}">${!user.active ? 'Desativado' : user.ready ? 'Ativo' : 'Convite pendente'}</span><div><button type="button" data-edit-user="${user.id}">Editar</button>${!user.ready && user.active && mailAvailable ? `<button type="button" data-invite-user="${user.id}">Reenviar convite</button>` : ''}${user.active ? `<button type="button" data-manual-user="${user.id}">Gerar link seguro</button>` : ''}${user.active && user.ready && user.id !== sessionAccountId ? `<button type="button" data-reset-mfa-user="${user.id}">Redefinir autenticador</button>` : ''}</div></div>`).join('') : '<p>Nenhum usuário cadastrado ainda. Use “+ Novo usuário” para criar o primeiro.</p>';
+    list.innerHTML = result.users.length ? result.users.map(user => `<div class="user-row"><div><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.username)} · ${escapeHtml(user.email)}</small></div><span>${escapeHtml(user.sector)}</span><span>${user.role === 'admin' ? 'Administrador' : user.role === 'editor' ? 'Editor de setor' : 'Consulta'}</span><span class="user-status ${user.ready && user.active ? '' : 'pending'}">${!user.active ? 'Desativado' : user.ready ? 'Ativo' : 'Convite pendente'}</span><div><button type="button" data-edit-user="${user.id}">Editar</button>${!user.ready && user.active && mailAvailable ? `<button type="button" data-invite-user="${user.id}">Reenviar convite</button>` : ''}${user.active ? `<button type="button" data-manual-user="${user.id}">Gerar link seguro</button>` : ''}${user.active && user.ready && user.id !== sessionAccountId ? `<button type="button" data-mfa-link-user="${user.id}">Link para trocar autenticador</button>` : ''}</div></div>`).join('') : '<p>Nenhum usuário cadastrado ainda. Use “+ Novo usuário” para criar o primeiro.</p>';
     list._users = result.users;
-    const activityLabels = { 'user.create':'Usuário criado', 'user.create.manual':'Usuário criado com entrega pessoal', 'user.manual.invite':'Link de convite gerado', 'user.manual.reset':'Link de recuperação gerado', 'user.mfa.reset':'Autenticador redefinido', 'account.mfa.email-reset':'Autenticador trocado pelo e-mail', 'account.mfa.enabled':'Autenticador cadastrado', 'account.password':'Senha alterada', 'user.update':'Usuário atualizado', 'user.invite':'Convite reenviado', 'config.update':'Conteúdo atualizado', 'recovery.password':'Redefinição solicitada', 'recovery.username':'Usuário solicitado' };
-    document.querySelector('#users-activity').innerHTML = result.activity?.length ? result.activity.map(item => `<div><strong>${escapeHtml(activityLabels[item.action] || item.action)}</strong><span>${escapeHtml(item.actor)} · ${new Date(item.at).toLocaleString('pt-BR')}</span></div>`).join('') : '<p>Nenhuma atividade recente.</p>';
+    const activityLabels = { 'user.create':'Usuário criado', 'user.create.manual':'Usuário criado com entrega pessoal', 'user.manual.invite':'Link de convite gerado', 'user.manual.reset':'Link de recuperação gerado', 'user.mfa.link':'Link para trocar autenticador gerado', 'account.mfa.link-reset':'Autenticador trocado pelo link', 'user.delete':'Usuário excluído', 'account.mfa.email-reset':'Autenticador trocado pelo e-mail', 'account.mfa.enabled':'Autenticador cadastrado', 'account.password':'Senha alterada', 'user.update':'Usuário atualizado', 'user.invite':'Convite reenviado', 'config.update':'Conteúdo atualizado', 'recovery.password':'Redefinição solicitada', 'recovery.username':'Usuário solicitado' };
+    const activityLabel = item => activityLabels[item.action] || item.action;
+    const activityDate = item => new Date(item.at).toLocaleString('pt-BR');
+    document.querySelector('#users-activity').innerHTML = result.activity?.length ? result.activity.map(item => `<div><strong>${escapeHtml(activityLabel(item))}</strong><span>${escapeHtml(item.actor)} · ${activityDate(item)}</span></div>`).join('') : '<p>Nenhuma atividade recente.</p>';
+    const latest = result.activity?.[0];
+    document.querySelector('#users-activity-latest').textContent = latest ? `Última: ${activityLabel(latest)} · ${activityDate(latest)}` : 'Nenhuma atividade recente';
     say(status, '');
   } catch (error) { list.textContent = ''; say(status, error.message, 'error'); }
 }
@@ -1150,6 +1167,7 @@ function editUser(user = null) {
   for (const field of ['name','email','username','sector','role']) document.querySelector(`#user-${field}`).value = user?.[field] || (field === 'role' ? 'editor' : '');
   document.querySelector('#user-active').value = String(user?.active !== false);
   document.querySelector('#user-active-row').hidden = !user;
+  document.querySelector('#delete-user').hidden = !user || user.id === sessionAccountId;
   document.querySelector('#user-delivery-row').hidden = Boolean(user);
   const emailOption = document.querySelector('#user-delivery option[value="email"]');
   emailOption.disabled = !mailAvailable;
@@ -1169,10 +1187,26 @@ document.querySelector('#user-email').addEventListener('input', event => {
   username.dataset.suggested = suggestion;
 });
 document.querySelector('#user-delivery').addEventListener('change', event => { if (!editingUserId) document.querySelector('#save-user').textContent = event.target.value === 'manual' ? 'Criar usuário e gerar link' : 'Criar usuário e enviar convite'; });
+document.querySelector('#delete-user').addEventListener('click', async () => {
+  const user = document.querySelector('#users-list')._users?.find(item => item.id === editingUserId);
+  if (!user) return;
+  if (!confirm(`Deletar o usuário ${user.name}?\n\nA conta será excluída definitivamente e a pessoa perde o acesso ao painel. Para bloquear só por um tempo, use “Situação: Desativado”.`)) return;
+  const status = document.querySelector('#user-editor-message');
+  say(status, 'Excluindo…', 'progress');
+  try {
+    await request('/api/admin/users', { method:'POST', body:JSON.stringify({ action:'delete', id:user.id }) });
+    document.querySelector('#user-editor').hidden = true;
+    await loadUsers();
+    say(document.querySelector('#users-message'), `${user.name} foi excluído.`, 'success');
+  } catch (error) { say(status, error.message, 'error'); }
+});
 document.querySelector('#cancel-user').addEventListener('click', () => { document.querySelector('#user-editor').hidden = true; });
-document.querySelector('#user-editor').addEventListener('keydown', event => { if (event.key === 'Enter') event.preventDefault(); });
-function showManualLink(url, hours) {
+function showManualLink(url, hours, kind = 'password') {
   const container = document.querySelector('#manual-access-link');
+  document.querySelector('#manual-access-title').textContent = kind === 'mfa' ? 'Link para trocar o autenticador' : 'Link de acesso temporário';
+  document.querySelector('#manual-access-text').textContent = kind === 'mfa'
+    ? 'Envie à pessoa. Ao abrir, ela confirma a própria senha e cadastra outro autenticador. Sem a senha dela, o link não funciona.'
+    : 'Confirme a identidade da pessoa antes de entregar. O link aparece somente agora; quem o receber poderá definir uma nova senha.';
   document.querySelector('#manual-access-url').value = url;
   document.querySelector('#manual-access-expiry').textContent = `Válido por ${hours} ${hours === 1 ? 'hora' : 'horas'}; só pode ser usado uma vez. Não envie em grupos ou canais públicos.`;
   container.hidden = false;
@@ -1188,16 +1222,17 @@ document.querySelector('#close-manual-link').addEventListener('click', () => { c
 document.querySelector('#users-list').addEventListener('click', async event => {
   const edit = event.target.closest('[data-edit-user]');
   if (edit) return editUser(document.querySelector('#users-list')._users.find(user => user.id === edit.dataset.editUser));
-  const resetMfaButton = event.target.closest('[data-reset-mfa-user]');
-  if (resetMfaButton) {
-    const user = document.querySelector('#users-list')._users.find(item => item.id === resetMfaButton.dataset.resetMfaUser);
-    if (!user) return;
-    document.querySelector('#mfa-reset-user').textContent = user.name;
-    document.querySelector('#mfa-reset-id').value = user.id;
-    clearMfaResetFields();
-    say(document.querySelector('#mfa-reset-message'), '');
-    document.querySelector('#mfa-reset-panel').hidden = false;
-    document.querySelector('#mfa-reset-panel').scrollIntoView({ behavior:'smooth', block:'center' });
+  const mfaLinkButton = event.target.closest('[data-mfa-link-user]');
+  if (mfaLinkButton) {
+    const user = document.querySelector('#users-list')._users.find(item => item.id === mfaLinkButton.dataset.mfaLinkUser);
+    if (!user || !confirm(`Gerar um link para ${user.name} trocar o autenticador?\n\nO autenticador atual continua valendo até a pessoa abrir o link e confirmar a própria senha.`)) return;
+    const status = document.querySelector('#users-message');
+    say(status, 'Gerando link…', 'progress');
+    try {
+      const result = await request('/api/admin/users', { method:'POST', body:JSON.stringify({ action:'mfa-link', id:user.id }) });
+      showManualLink(result.url, result.expiresInHours, 'mfa');
+      say(status, result.emailed ? `Link gerado e enviado para ${user.email}.` : 'Link gerado. Envie à pessoa por um canal institucional.', 'success');
+    } catch (error) { say(status, error.message, 'error'); }
     return;
   }
   const manual = event.target.closest('[data-manual-user]');
@@ -1213,41 +1248,6 @@ document.querySelector('#users-list').addEventListener('click', async event => {
   try { await request('/api/admin/users', { method:'POST', body:JSON.stringify({ action:'resend', id:invite.dataset.inviteUser }) }); say(status, 'Convite reenviado.', 'success'); }
   catch (error) { say(status, error.message, 'error'); }
 });
-// A confirmação fica dentro do formulário de configurações; por isso usa um bloco comum em vez de outro <form>.
-function clearMfaResetFields() {
-  document.querySelector('#mfa-reset-password').value = '';
-  document.querySelector('#mfa-reset-code').value = '';
-}
-document.querySelector('#cancel-mfa-reset').addEventListener('click', () => {
-  clearMfaResetFields();
-  document.querySelector('#mfa-reset-panel').hidden = true;
-});
-document.querySelector('#mfa-reset-form').addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
-  event.preventDefault();
-  document.querySelector('#confirm-mfa-reset').click();
-});
-document.querySelector('#confirm-mfa-reset').addEventListener('click', async () => {
-  const status = document.querySelector('#mfa-reset-message');
-  const password = document.querySelector('#mfa-reset-password').value;
-  const code = document.querySelector('#mfa-reset-code').value.trim();
-  if (!password || !/^\d{6}$/.test(code)) { say(status, 'Informe sua senha atual e os 6 dígitos do seu autenticador.', 'error'); return; }
-  say(status, 'Confirmando…', 'progress');
-  try {
-    const result = await request('/api/admin/users', { method:'POST', body:JSON.stringify({ action:'reset-mfa', id:document.querySelector('#mfa-reset-id').value, password, code }) });
-    clearMfaResetFields();
-    document.querySelector('#mfa-reset-panel').hidden = true;
-    await loadUsers();
-    showManualLink(result.url, result.expiresInHours);
-    say(document.querySelector('#users-message'), result.emailed ? 'Senha antiga e autenticador revogados. O link também foi enviado ao e-mail da pessoa.' : 'Senha antiga e autenticador revogados. Entregue o link após confirmar a identidade da pessoa.', 'success');
-  } catch (error) { say(status, error.message, 'error'); }
-});
-// O cadastro fica dentro do formulário de configurações: Enter salva o usuário, não as configurações.
-document.querySelector('#user-editor').addEventListener('keydown', event => {
-  if (event.key !== 'Enter' || event.target.tagName !== 'INPUT') return;
-  event.preventDefault();
-  document.querySelector('#save-user').click();
-});
 document.querySelector('#save-user').addEventListener('click', async () => {
   const status = document.querySelector('#user-editor-message');
   const data = Object.fromEntries(['name','email','username','sector','role'].map(field => [field, document.querySelector(`#user-${field}`).value.trim()]));
@@ -1257,7 +1257,8 @@ document.querySelector('#save-user').addEventListener('click', async () => {
   if (editingUserId) data.id = editingUserId;
   say(status, 'Salvando…', 'progress');
   try {
-    const result = await request('/api/admin/users', { method:editingUserId ? 'PUT' : 'POST', body:JSON.stringify(data) });
+    if (editingUserId) data.action = 'update';
+    const result = await request('/api/admin/users', { method:'POST', body:JSON.stringify(data) });
     document.querySelector('#user-editor').hidden = true;
     await loadUsers();
     if (result.url) showManualLink(result.url, result.expiresInHours);

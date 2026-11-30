@@ -1,7 +1,7 @@
-import { credentialRole, currentAdmin } from '../_lib/admin-auth.mjs';
+import { currentAdmin } from '../_lib/admin-auth.mjs';
 import { sameOrigin, limitAdminRequest } from '../_lib/admin-request.mjs';
-import { accessLink, ADMIN_AREAS, authenticateUser, createUser, findOwnProfile, invalidateUserSessions, issueAccessToken, listUsers, listActivity, logActivity, notifyAccountChange, updateUser, findRecoveryUser, findMailUserById, sendAccessEmail, UserInputError } from '../_lib/admin-users.mjs';
-import { mfaIdentity, readMfaSecret, resetMfa, verifyTotp } from '../_lib/admin-mfa.mjs';
+import { accessLink, ADMIN_AREAS, createUser, deleteUser, issueAccessToken, listUsers, listActivity, logActivity, notifyAccountChange, updateUser, findRecoveryUser, findMailUserById, sendAccessEmail, UserInputError } from '../_lib/admin-users.mjs';
+import { createMfaResetLink, discardMfaResetLink, MFA_LINK_HOURS, mfaIdentity, resetMfa } from '../_lib/admin-mfa.mjs';
 import { institutionalMailSettings } from '../_lib/institutional-mail.mjs';
 
 const ROLE_LABELS = { admin: 'Administrador', editor: 'Editor de setor', viewer: 'Somente consulta' };
@@ -40,31 +40,32 @@ export default async function handler(request, response) {
   try {
     const attempt = await limitAdminRequest(request, 'users', 20, 3600);
     if (!attempt.allowed) return response.status(429).json({ error: 'Muitas alterações. Aguarde.' });
-    if (request.method === 'POST' && request.body?.action === 'reset-mfa') {
+    if (request.method === 'POST' && request.body?.action === 'mfa-link') {
+      // O administrador só gera o link. A pessoa confirma a própria senha antes de cadastrar outro autenticador.
       const id = String(request.body.id || '');
-      if (!/^[a-f0-9-]{36}$/i.test(id) || id === actor.id) return response.status(400).json({ error: 'Escolha outra conta administrativa válida.' });
+      if (!/^[a-f0-9-]{36}$/i.test(id) || id === actor.id) return response.status(400).json({ error: 'Para trocar o seu próprio autenticador, use "Segurança da conta" no menu do seu perfil.' });
       const recipient = await findMailUserById(id);
       if (!recipient?.active || !recipient.ready) return response.status(404).json({ error: 'Conta ativa não encontrada.' });
-      const password = request.body.password;
-      const code = request.body.code;
-      if (typeof password !== 'string' || !password || password.length > 1024 || typeof code !== 'string') return response.status(400).json({ error: 'Confirme sua senha e o código do autenticador.' });
-      const profile = actor.id ? await findOwnProfile(actor.id) : null;
-      const validPassword = actor.id ? (await authenticateUser(profile?.username || '', password))?.id === actor.id
-        : credentialRole(request, process.env.CCN_ADMIN_USERNAME || 'admin', password) === 'admin';
-      const ownSecret = await readMfaSecret(mfaIdentity('admin', actor));
-      if (!validPassword || !ownSecret || !verifyTotp(ownSecret, code)) return response.status(401).json({ error: 'Confirmação do administrador inválida.' });
       accessLink('check');
-      if (!await invalidateUserSessions(id)) return response.status(404).json({ error: 'Conta ativa não encontrada.' });
-      await resetMfa(mfaIdentity('user', { id }));
-      const token = await issueAccessToken(id, 'reset');
-      await logActivity(actor.id || null, 'user.mfa.reset', id);
-      const emailed = await notifyAccountChange(recipient, 'Seu acesso foi redefinido — CCN Digital', {
-        title: 'Acesso redefinido pelo administrador',
-        paragraphs: ['A pedido seu, um administrador removeu o aplicativo autenticador e a senha da sua conta no painel CCN Digital.', `Seu nome de usuário é ${recipient.username}. Clique no botão para escolher uma nova senha. Depois, o painel vai pedir que você cadastre o autenticador de novo.`],
-        action: { label: 'Escolher nova senha', url: accessLink(token) },
-        note: 'O link é pessoal e vale por 1 hora. Se você não pediu isso, avise a coordenação do CCN.',
+      const url = accessLink(await createMfaResetLink(id), 'mfa');
+      await logActivity(actor.id || null, 'user.mfa.link', id);
+      const emailed = await notifyAccountChange(recipient, 'Troque seu autenticador — CCN Digital', {
+        title: 'Trocar o aplicativo autenticador',
+        paragraphs: ['Um administrador gerou um link para você cadastrar outro aplicativo autenticador no painel CCN Digital.', `Seu nome de usuário é ${recipient.username}. Clique no botão, confirme a sua senha e escaneie o novo QR Code.`],
+        action: { label: 'Trocar autenticador', url },
+        note: `O link é pessoal, vale por ${MFA_LINK_HOURS} horas e só funciona com a sua senha. Se você não pediu isso, avise a coordenação do CCN.`,
       });
-      return response.status(200).json({ ok: true, url: accessLink(token), expiresInHours: 1, emailed });
+      return response.status(200).json({ ok: true, url, expiresInHours: MFA_LINK_HOURS, emailed });
+    }
+    if (request.method === 'POST' && request.body?.action === 'delete') {
+      const id = String(request.body.id || '');
+      if (!/^[a-f0-9-]{36}$/i.test(id)) return response.status(400).json({ error: 'Usuário inválido.' });
+      if (id === actor.id) return response.status(400).json({ error: 'Não é possível excluir a própria conta.' });
+      if (!await deleteUser(id)) return response.status(404).json({ error: 'Usuário não encontrado.' });
+      await resetMfa(mfaIdentity('user', { id })).catch(() => {});
+      await discardMfaResetLink(id).catch(() => {});
+      await logActivity(actor.id || null, 'user.delete', id);
+      return response.status(200).json({ ok: true });
     }
     if (request.method === 'POST' && request.body?.action === 'resend') {
       const recipient = await findMailUserById(String(request.body.id || ''));
@@ -83,7 +84,7 @@ export default async function handler(request, response) {
       await logActivity(actor.id || null, `user.manual.${purpose}`, recipient.id);
       return response.status(200).json({ url: accessLink(token), expiresInHours: purpose === 'invite' ? 48 : 1 });
     }
-    if (request.method === 'POST') {
+    if (request.method === 'POST' && request.body?.action !== 'update') {
       const delivery = request.body?.delivery === 'manual' ? 'manual' : 'email';
       if (delivery === 'email') {
         try { institutionalMailSettings(); }

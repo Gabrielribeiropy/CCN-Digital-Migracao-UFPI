@@ -44,7 +44,8 @@ export default async function handler(request, response) {
     try { return response.status(200).json({ config: await readConfig(), storage: storeStatus() }); }
     catch { return response.status(503).json({ error: 'Configuração temporariamente indisponível.' }); }
   }
-  if (request.method !== 'PUT') return response.status(405).json({ error: 'Método não permitido.' });
+  // POST também salva: o proxy institucional pode recusar PUT antes de chegar ao servidor.
+  if (!['PUT', 'POST'].includes(request.method)) return response.status(405).json({ error: 'Método não permitido.' });
   if (actor.role === 'viewer') return response.status(403).json({ error: 'Perfil somente de consulta.' });
   const origin = request.headers.origin;
   if (origin) {

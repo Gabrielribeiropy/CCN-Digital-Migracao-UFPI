@@ -52,11 +52,6 @@ export async function findMailUserById(id) {
   return rows[0] || null;
 }
 
-export async function invalidateUserSessions(id) {
-  const { rowCount } = await query('UPDATE ccn_admin_users SET password_hash=NULL, auth_version=auth_version+1, updated_at=NOW() WHERE id=$1 AND active=TRUE', [id]);
-  return rowCount === 1;
-}
-
 export async function authenticateUser(identifier, password) {
   if (!process.env.DATABASE_URL) return null;
   const { rows } = await query('SELECT id, username, role, areas, active, auth_version, password_hash FROM ccn_admin_users WHERE lower(username) = lower($1) OR lower(email) = lower($1) LIMIT 1', [identifier]);
@@ -103,6 +98,26 @@ export async function updateUser(id, input) {
   return rowCount === 1;
 }
 
+// Exclusão definitiva. Mantém pelo menos um administrador ativo; tokens saem junto (ON DELETE CASCADE).
+export async function deleteUser(id) {
+  return transaction(async q => {
+    const { rows } = await q('SELECT role, active FROM ccn_admin_users WHERE id=$1 FOR UPDATE', [id]);
+    if (!rows[0]) return false;
+    if (rows[0].role === 'admin' && rows[0].active) {
+      const { rows: others } = await q("SELECT count(*)::integer AS total FROM ccn_admin_users WHERE role='admin' AND active=TRUE AND id<>$1", [id]);
+      if (others[0].total === 0) throw new UserInputError('Mantenha pelo menos um administrador ativo.');
+    }
+    const { rowCount } = await q('DELETE FROM ccn_admin_users WHERE id=$1', [id]);
+    return rowCount === 1;
+  });
+}
+
+// Encerra as sessões abertas sem mexer na senha; devolve a nova versão para a sessão que vier a seguir.
+export async function revokeUserSessions(id) {
+  const { rows } = await query('UPDATE ccn_admin_users SET auth_version=auth_version+1, updated_at=NOW() WHERE id=$1 AND active=TRUE RETURNING auth_version', [id]);
+  return rows[0]?.auth_version ?? null;
+}
+
 function tokenHash(token) { return createHash('sha256').update(token).digest('hex'); }
 
 export async function issueAccessToken(userId, purpose) {
@@ -133,10 +148,11 @@ export async function findRecoveryUser(email) {
   return rows[0] || null;
 }
 
-export function accessLink(token) {
+// kind 'token' = criar/redefinir senha; 'mfa' = trocar o autenticador com a própria senha.
+export function accessLink(token, kind = 'token') {
   const origin = process.env.CCN_PUBLIC_ORIGIN;
   if (!origin || new URL(origin).protocol !== 'https:') throw new UserInputError('O endereço público do painel ainda não foi configurado no servidor. Avise o suporte técnico.');
-  return `${origin.replace(/\/$/, '')}/admin#token=${encodeURIComponent(token)}`;
+  return `${origin.replace(/\/$/, '')}/admin#${kind}=${encodeURIComponent(token)}`;
 }
 
 export async function sendAccessEmail(user, purpose, token) {
@@ -166,6 +182,6 @@ export async function logActivity(actorId, action, targetId = null) {
 }
 
 export async function listActivity() {
-  const { rows } = await query('SELECT a.action, a.created_at, u.name AS actor_name FROM ccn_admin_activity a LEFT JOIN ccn_admin_users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 30');
-  return rows.map(row => ({ action: row.action, actor: row.actor_name || 'Administrador principal', at: row.created_at }));
+  const { rows } = await query('SELECT a.action, a.created_at, a.actor_id, u.name AS actor_name FROM ccn_admin_activity a LEFT JOIN ccn_admin_users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 30');
+  return rows.map(row => ({ action: row.action, actor: row.actor_name || (row.actor_id ? 'Usuário excluído' : 'Administrador principal'), at: row.created_at }));
 }
