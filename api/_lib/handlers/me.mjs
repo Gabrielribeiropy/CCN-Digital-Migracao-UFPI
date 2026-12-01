@@ -1,6 +1,7 @@
 import { clearSession, currentAdmin } from '../admin-auth.mjs';
 import { changeOwnPassword, findOwnProfile, logActivity, notifyAccountChange } from '../admin-users.mjs';
 import { limitAdminRequest, sameOrigin } from '../admin-request.mjs';
+import { mfaIdentity, readMfaSecret, useBackupCode, verifyTotp } from '../admin-mfa.mjs';
 
 export default async function handler(request, response) {
   response.setHeader('cache-control', 'no-store');
@@ -19,6 +20,11 @@ export default async function handler(request, response) {
   try {
     const attempt = await limitAdminRequest(request, 'own-password', 5, 900);
     if (!attempt.allowed) return response.status(429).json({ error: 'Muitas tentativas. Aguarde alguns minutos.' });
+    // Com autenticador cadastrado, a senha atual sozinha não basta: quem pegou a sessão aberta não troca a senha.
+    const identity = mfaIdentity('user', { id: actor.id });
+    const secret = await readMfaSecret(identity);
+    const code = String(request.body?.code || '').trim();
+    if (secret && !verifyTotp(secret, code) && !await useBackupCode(identity, code)) return response.status(400).json({ error: code ? 'Código do autenticador ou de recuperação inválido.' : 'Informe o código do autenticador.', codeRequired: true });
     const changed = await changeOwnPassword(actor.id, request.body?.currentPassword, request.body?.newPassword);
     if (!changed) return response.status(400).json({ error: 'Senha atual incorreta.' });
     await clearSession(request, response).catch(() => {});

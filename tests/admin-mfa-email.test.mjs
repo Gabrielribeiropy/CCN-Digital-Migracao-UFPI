@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkMfaResetLink, consumeMfaResetLink, createEmailRecoveryCode, createMfaResetLink, resetMfa, useEmailRecoveryCode } from '../api/_lib/admin-mfa.mjs';
+import { createEmailRecoveryCode, resetMfa, useEmailRecoveryCode } from '../api/_lib/admin-mfa.mjs';
+import { checkAccountLink, consumeAccountLink, createAccountLink, discardAccountLink } from '../api/_lib/account-links.mjs';
 import { institutionalMessage } from '../api/_lib/institutional-mail.mjs';
 
 function withMemoryStore(run) {
@@ -54,20 +55,29 @@ test('redefinir o autenticador descarta o código por e-mail pendente', withMemo
 const userId = '00000000-0000-4000-8000-000000000001';
 
 test('link para trocar autenticador: conferir não gasta, usar gasta, outro link invalida o anterior', withMemoryStore(async () => {
-  const first = await createMfaResetLink(userId);
-  assert.equal(await checkMfaResetLink(first), userId);
-  assert.equal(await checkMfaResetLink(first), userId);
-  const second = await createMfaResetLink(userId);
-  assert.equal(await checkMfaResetLink(first), null);
-  assert.equal(await consumeMfaResetLink(second), userId);
-  assert.equal(await consumeMfaResetLink(second), null);
+  const first = await createAccountLink('mfa', userId, 24);
+  assert.equal((await checkAccountLink('mfa', first))?.userId, userId);
+  assert.equal((await checkAccountLink('mfa', first))?.userId, userId);
+  const second = await createAccountLink('mfa', userId, 24);
+  assert.equal(await checkAccountLink('mfa', first), null);
+  assert.equal((await consumeAccountLink('mfa', second))?.userId, userId);
+  assert.equal(await consumeAccountLink('mfa', second), null);
 }));
 
-test('link para trocar autenticador recusa formato inválido ou segredo trocado', withMemoryStore(async () => {
-  const token = await createMfaResetLink(userId);
+test('link pessoal recusa formato inválido, segredo trocado e tipo errado', withMemoryStore(async () => {
+  const token = await createAccountLink('mfa', userId, 24);
   const [id, secret] = token.split('.');
-  assert.equal(await checkMfaResetLink(`${id}.${secret.slice(0, -1)}${secret.endsWith('A') ? 'B' : 'A'}`), null);
-  for (const bad of ['', 'abc', `${id}`, `${id}.curto`, null, 42]) assert.equal(await checkMfaResetLink(bad), null);
+  assert.equal(await checkAccountLink('mfa', `${id}.${secret.slice(0, -1)}${secret.endsWith('A') ? 'B' : 'A'}`), null);
+  for (const bad of ['', 'abc', `${id}`, `${id}.curto`, null, 42]) assert.equal(await checkAccountLink('mfa', bad), null);
+  assert.equal(await checkAccountLink('email', token), null);
+  await assert.rejects(createAccountLink('senha', userId, 1), /inválido/);
+}));
+
+test('confirmação de e-mail guarda o endereço novo e pode ser cancelada', withMemoryStore(async () => {
+  const token = await createAccountLink('email', userId, 48, { email: 'novo@ufpi.edu.br' });
+  assert.deepEqual(await checkAccountLink('email', token), { userId, data: { email: 'novo@ufpi.edu.br' } });
+  await discardAccountLink('email', userId);
+  assert.equal(await consumeAccountLink('email', token), null);
 }));
 
 test('e-mail institucional escapa HTML e traz versão em texto', () => {

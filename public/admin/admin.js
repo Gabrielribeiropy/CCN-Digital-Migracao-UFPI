@@ -233,7 +233,7 @@ function viewAllowed(view) {
 }
 
 let settingsTab = 'account';
-const settingsTabAllowed = tab => tab === 'account' || (tab === 'users' ? currentRole === 'admin' : currentRole !== 'developer' && (currentRole === 'admin' || allowedAreas.includes('settings')));
+const settingsTabAllowed = tab => tab === 'account' || (['users', 'mail'].includes(tab) ? currentRole === 'admin' : currentRole !== 'developer' && (currentRole === 'admin' || allowedAreas.includes('settings')));
 function clearAccountSecrets() {
   document.querySelector('#account-mfa-secret').textContent = '';
   clearMfaQr('#account-mfa-secret');
@@ -252,6 +252,7 @@ function showSettingsTab(tab) {
   document.querySelectorAll('[data-settings-panel]').forEach(section => { section.hidden = section.dataset.settingsPanel !== tab; });
   document.querySelector('#account-tour-card').hidden = currentRole === 'developer' || !tourFits();
   if (tab === 'users') void loadUsers();
+  if (tab === 'mail') void loadMail();
   if (tab === 'account') void loadMfaStatus();
 }
 
@@ -365,7 +366,7 @@ const tourSteps = [
   { view:'council', title:'Conselho Departamental', text:'Cadastra a composição do Conselho por setor, com o mandato de cada integrante.', tips:['Quando faltam 30 dias ou menos para o fim de um mandato, o aviso aparece no sino.', 'Você escolhe em que lugar do aplicativo o Conselho é exibido.'] },
   { view:'services', title:'Serviços', text:'Organiza reservas, solicitações e outros serviços oferecidos pelo CCN.', tips:['Mantenha ativos apenas os serviços disponíveis no momento.'] },
   { view:'restricted', title:'Acesso restrito', text:'Lista os sistemas destinados ao público autorizado, exibidos na área Acesso restrito do aplicativo.', tips:['Confira se cada endereço está correto antes de salvar.'] },
-  { view:'settings', title:'Configurações', text:'Reúne a sua conta (senha, autenticador e este tutorial), os usuários do painel e os dados do aplicativo: contatos da página Sobre e atualização Android.', tips:['Em “Usuários e permissões”, o administrador cadastra pessoas: Administrador vê tudo, Editor de setor edita só as áreas marcadas e Somente consulta apenas visualiza.', 'Se alguém perder o autenticador, gere um link: a pessoa confirma a própria senha e cadastra outro.'] },
+  { view:'settings', title:'Configurações', text:'Reúne a sua conta (senha, autenticador e este tutorial), os usuários do painel e os dados do aplicativo: contatos da página Sobre e atualização Android.', tips:['Em “Usuários e permissões”, o administrador cadastra pessoas: Administrador vê tudo, Editor de setor edita só as áreas marcadas e Somente consulta apenas visualiza.', 'Em “E-mails”, ligue o envio automático pela conta Gmail do CCN, inclusive os avisos de fim de mandato do Conselho, que vão para o e-mail oficial do CCN.'] },
   { kicker:'ÚLTIMO PASSO', icon:'#i-arrow', title:'Salve para publicar no aplicativo', text:'Quando você altera algo, aparece a barra “Alterações não salvas”. Clique em “Salvar alterações” para a mudança chegar ao aplicativo.', tips:['Mensagens em vermelho explicam o que precisa ser corrigido; em verde, deu tudo certo.', 'Senha e autenticador ficam em Configurações › Minha conta (ou no ícone de pessoa, no topo).'] },
 ];
 let tourIndex = 0;
@@ -751,7 +752,7 @@ document.querySelector('#council-members').addEventListener('click', (event) => 
   render();
   setDirty(true);
 });
-form.addEventListener('input', event => { if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true); });
+form.addEventListener('input', event => { if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"], [data-settings-panel="mail"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true); });
 form.addEventListener('change', event => {
   if (event.target.matches('[data-link-group]')) {
     const id = event.target.dataset.linkGroup;
@@ -759,7 +760,7 @@ form.addEventListener('change', event => {
     wrapper.hidden = event.target.value !== '__new__';
     if (!wrapper.hidden) wrapper.querySelector('input')?.focus();
   }
-  if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true);
+  if (!event.target.closest('[data-settings-panel="account"], [data-settings-panel="users"], [data-settings-panel="mail"]') && !['page-filter', 'council-filter'].includes(event.target.id)) setDirty(true);
 });
 form.addEventListener('submit', async event => {
   event.preventDefault();
@@ -983,6 +984,74 @@ form.addEventListener('keydown', event => {
   document.querySelector(group.dataset.enter).click();
 });
 
+// E-mails automáticos (Configurações › E-mails), no mesmo modelo do CCN Materiais.
+function renderMail(data) {
+  const account = data.account;
+  const status = document.querySelector('#mail-status');
+  status.textContent = account ? 'Ligado' : 'Desligado';
+  status.classList.toggle('on', Boolean(account));
+  if (account?.source === 'panel') document.querySelector('#mail-sender').value = account.senderEmail;
+  document.querySelector('#mail-source').textContent = account?.source === 'server'
+    ? `Ligado pela configuração do servidor (${account.senderEmail}). Para usar a conta Gmail do CCN, preencha os campos e clique em “Ligar e testar”.`
+    : account ? `Enviando por ${account.senderEmail}.` : '';
+  document.querySelector('#mail-test').hidden = !account;
+  document.querySelector('#mail-disable').hidden = account?.source !== 'panel';
+  document.querySelector('#mail-connect').disabled = !data.keyReady;
+  if (!data.keyReady) say(document.querySelector('#mail-message'), 'A chave privada do servidor não está configurada. Avise o suporte técnico.', 'error');
+  const council = data.council;
+  document.querySelector('#council-mail-enabled').checked = council.enabled;
+  document.querySelector('#council-mail-official').value = council.officialEmail;
+  const last = council.lastRun ? ` Última verificação: ${new Date(council.lastRun).toLocaleString('pt-BR')}.` : '';
+  document.querySelector('#council-mail-recipients').textContent = (council.officialEmail
+    ? `Os avisos vão para ${council.officialEmail}.`
+    : 'Informe o e-mail oficial do CCN para receber os avisos.') + last;
+  document.querySelector('#council-mail-send').disabled = !account || !council.enabled || !council.officialEmail;
+}
+async function loadMail() {
+  try { renderMail(await request('/api/admin/mail')); }
+  catch (error) { say(document.querySelector('#mail-message'), error.message, 'error'); }
+}
+async function mailAction(body, statusSelector, button) {
+  const status = document.querySelector(statusSelector);
+  button.disabled = true;
+  say(status, 'Aguarde…', 'progress');
+  try { return await request('/api/admin/mail', { method:'POST', body:JSON.stringify(body) }); }
+  catch (error) { say(status, error.message, 'error'); return null; }
+  finally { button.disabled = false; }
+}
+document.querySelector('#mail-connect').addEventListener('click', async event => {
+  const password = document.querySelector('#mail-app-password');
+  const result = await mailAction({ action:'connect', senderEmail:document.querySelector('#mail-sender').value.trim(), appPassword:password.value }, '#mail-message', event.currentTarget);
+  if (!result) return;
+  password.value = '';
+  renderMail(result);
+  say(document.querySelector('#mail-message'), result.connected ? 'E-mails ligados. A conexão com o Gmail foi confirmada.' : `Conta salva, mas a conexão falhou. ${result.error}`, result.connected ? 'success' : 'error');
+});
+document.querySelector('#mail-test').addEventListener('click', async event => {
+  const result = await mailAction({ action:'test' }, '#mail-message', event.currentTarget);
+  if (result) say(document.querySelector('#mail-message'), result.connected ? 'Conexão com o Gmail funcionando.' : result.error, result.connected ? 'success' : 'error');
+});
+document.querySelector('#mail-disable').addEventListener('click', async event => {
+  if (!confirm('Desligar os e-mails automáticos?\n\nConvites, recuperação de acesso e avisos do Conselho deixam de sair por e-mail. Os links para entregar em mãos continuam funcionando.')) return;
+  const result = await mailAction({ action:'disable' }, '#mail-message', event.currentTarget);
+  if (!result) return;
+  document.querySelector('#mail-sender').value = '';
+  renderMail(result);
+  say(document.querySelector('#mail-message'), 'E-mails automáticos desligados.', 'success');
+});
+document.querySelector('#council-mail-save').addEventListener('click', async event => {
+  const result = await mailAction({ action:'council', enabled:document.querySelector('#council-mail-enabled').checked, officialEmail:document.querySelector('#council-mail-official').value.trim() }, '#council-mail-message', event.currentTarget);
+  if (!result) return;
+  renderMail(result);
+  say(document.querySelector('#council-mail-message'), 'Avisos do Conselho salvos.', 'success');
+});
+document.querySelector('#council-mail-send').addEventListener('click', async event => {
+  const result = await mailAction({ action:'council-send' }, '#council-mail-message', event.currentTarget);
+  if (!result) return;
+  renderMail(result);
+  say(document.querySelector('#council-mail-message'), result.message, result.status === 'sent' ? 'success' : result.status === 'failed' ? 'error' : '');
+});
+
 async function loadMfaStatus() {
   const status = document.querySelector('#account-mfa-status');
   say(status, 'Verificando o autenticador…');
@@ -993,6 +1062,7 @@ async function loadMfaStatus() {
       : 'A TI precisa configurar a chave privada de autenticação no servidor.');
     document.querySelector('#account-mfa-begin').hidden = !result.available || !document.querySelector('#account-mfa-confirm').hidden;
     document.querySelector('#account-mfa-proof').hidden = !result.enabled;
+    document.querySelector('#account-password-code-row').hidden = !result.enabled;
     document.querySelector('#account-mfa-start').textContent = result.enabled ? 'Trocar autenticador' : 'Cadastrar autenticador';
   } catch (error) { say(status, error.message, 'error'); }
 }
@@ -1031,14 +1101,15 @@ document.querySelector('#account-mfa-confirm-button').addEventListener('click', 
 document.querySelector('#account-password-save').addEventListener('click', async event => {
   const button = event.currentTarget;
   const status = document.querySelector('#account-password-message');
-  const fields = ['#account-current-password', '#account-new-password', '#account-confirm-password'].map(id => document.querySelector(id));
-  const [currentPassword, newPassword, confirmation] = fields.map(field => field.value);
+  const fields = ['#account-current-password', '#account-new-password', '#account-confirm-password', '#account-password-code'].map(id => document.querySelector(id));
+  const [currentPassword, newPassword, confirmation, code] = fields.map(field => field.value.trim());
   if (!currentPassword || newPassword.length < 12) { say(status, 'Informe a senha atual e uma nova senha com pelo menos 12 caracteres.', 'error'); return; }
   if (newPassword !== confirmation) { say(status, 'As novas senhas não conferem.', 'error'); return; }
+  if (!document.querySelector('#account-password-code-row').hidden && !code) { say(status, 'Informe o código do autenticador.', 'error'); return; }
   button.disabled = true;
   say(status, 'Salvando…', 'progress');
   try {
-    await request('/api/admin/me', { method:'POST', body:JSON.stringify({ currentPassword, newPassword }) });
+    await request('/api/admin/me', { method:'POST', body:JSON.stringify({ currentPassword, newPassword, code }) });
     fields.forEach(field => { field.value = ''; });
     say(status, '');
     authScreen('login');
@@ -1051,12 +1122,12 @@ document.querySelector('#download-diagnostics').addEventListener('click', downlo
 
 const areaLabels = { home:'Início do app', pages:'Páginas e busca', services:'Serviços', restricted:'Acesso restrito', council:'Conselho Departamental', news:'Notícias', settings:'Configurações' };
 function authScreen(id) {
-  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link')]) node.hidden = node.id !== id;
+  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link'), document.querySelector('#email-confirm')]) node.hidden = node.id !== id;
   panel.hidden = true;
   document.body.classList.remove('panel-open');
 }
 function hideAuthScreens() {
-  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link')]) node.hidden = true;
+  for (const node of [login, document.querySelector('#mfa-challenge'), document.querySelector('#mfa-enrollment'), document.querySelector('#recovery'), document.querySelector('#reset-password'), document.querySelector('#mfa-link'), document.querySelector('#email-confirm')]) node.hidden = true;
 }
 let recoveryMode = 'password';
 document.querySelectorAll('[data-recover]').forEach(button => button.addEventListener('click', () => {
@@ -1099,11 +1170,27 @@ document.querySelector('#recovery-form').addEventListener('submit', async event 
 const hashParams = new URLSearchParams(location.hash.slice(1));
 const resetToken = hashParams.get('token');
 const mfaLinkToken = hashParams.get('mfa');
-if (resetToken || mfaLinkToken) {
+const emailToken = hashParams.get('email');
+if (resetToken || mfaLinkToken || emailToken) {
   history.replaceState(null, '', location.pathname + location.search);
-  authScreen(resetToken ? 'reset-password' : 'mfa-link');
+  authScreen(resetToken ? 'reset-password' : mfaLinkToken ? 'mfa-link' : 'email-confirm');
 }
-if (!resetToken && !mfaLinkToken) {
+// O link de nova senha pede também o código do autenticador quando a conta tem um.
+if (resetToken) {
+  void request('/api/admin/recovery', { method:'POST', body:JSON.stringify({ action:'reset-check', token:resetToken }) }).then(result => {
+    if (!result.valid) { say(document.querySelector('#reset-message'), 'Este link é inválido, já foi usado ou venceu. Solicite outro.', 'error'); document.querySelector('#reset-form [type=submit]').disabled = true; return; }
+    document.querySelector('#reset-code-row').hidden = !result.needsCode;
+    document.querySelector('#reset-code-help').hidden = !result.needsCode;
+  }).catch(() => {});
+}
+if (emailToken) {
+  const status = document.querySelector('#email-confirm-message');
+  say(status, 'Confirmando…', 'progress');
+  void request('/api/admin/recovery', { method:'POST', body:JSON.stringify({ action:'email-confirm', token:emailToken }) })
+    .then(result => say(status, `E-mail confirmado. A partir de agora, avisos e recuperação de acesso vão para ${result.email}.`, 'success'))
+    .catch(error => say(status, error.message, 'error'));
+}
+if (!resetToken && !mfaLinkToken && !emailToken) {
   void request('/api/admin/me').then(identity => {
     if (authFlowStarted) return;
     return identity.role === 'developer' ? openDeveloperPanel() : openPanel(identity);
@@ -1117,7 +1204,7 @@ document.querySelector('#reset-form').addEventListener('submit', async event => 
   if (password !== form.elements.confirmation.value) { say(status, 'As senhas não conferem.', 'error'); return; }
   say(status, 'Salvando…', 'progress');
   try {
-    await request('/api/admin/recovery', { method:'POST', body:JSON.stringify({ action:'reset', token:resetToken, password }) });
+    await request('/api/admin/recovery', { method:'POST', body:JSON.stringify({ action:'reset', token:resetToken, password, code:form.elements.code.value.trim() }) });
     form.reset();
     form.querySelector('[type=submit]').disabled = true;
     say(status, 'Senha definida. Volte ao login para entrar.', 'success');
@@ -1151,7 +1238,7 @@ async function loadUsers() {
     mailAvailable = result.mailAvailable === true;
     list.innerHTML = result.users.length ? result.users.map(user => `<div class="user-row"><div><strong>${escapeHtml(user.name)}</strong><small>${escapeHtml(user.username)} · ${escapeHtml(user.email)}</small></div><span>${escapeHtml(user.sector)}</span><span>${user.role === 'admin' ? 'Administrador' : user.role === 'editor' ? 'Editor de setor' : 'Consulta'}</span><span class="user-status ${user.ready && user.active ? '' : 'pending'}">${!user.active ? 'Desativado' : user.ready ? 'Ativo' : 'Convite pendente'}</span><div><button type="button" data-edit-user="${user.id}">Editar</button>${!user.ready && user.active && mailAvailable ? `<button type="button" data-invite-user="${user.id}">Reenviar convite</button>` : ''}${user.active ? `<button type="button" data-manual-user="${user.id}">Gerar link seguro</button>` : ''}${user.active && user.ready && user.id !== sessionAccountId ? `<button type="button" data-mfa-link-user="${user.id}">Link para trocar autenticador</button>` : ''}</div></div>`).join('') : '<p>Nenhum usuário cadastrado ainda. Use “+ Novo usuário” para criar o primeiro.</p>';
     list._users = result.users;
-    const activityLabels = { 'user.create':'Usuário criado', 'user.create.manual':'Usuário criado com entrega pessoal', 'user.manual.invite':'Link de convite gerado', 'user.manual.reset':'Link de recuperação gerado', 'user.mfa.link':'Link para trocar autenticador gerado', 'account.mfa.link-reset':'Autenticador trocado pelo link', 'user.delete':'Usuário excluído', 'account.mfa.email-reset':'Autenticador trocado pelo e-mail', 'account.mfa.enabled':'Autenticador cadastrado', 'account.password':'Senha alterada', 'user.update':'Usuário atualizado', 'user.invite':'Convite reenviado', 'config.update':'Conteúdo atualizado', 'recovery.password':'Redefinição solicitada', 'recovery.username':'Usuário solicitado' };
+    const activityLabels = { 'user.create':'Usuário criado', 'user.create.manual':'Usuário criado com entrega pessoal', 'user.manual.invite':'Link de convite gerado', 'user.manual.reset':'Link de recuperação gerado', 'user.mfa.link':'Link para trocar autenticador gerado', 'account.mfa.link-reset':'Autenticador trocado pelo link', 'user.delete':'Usuário excluído', 'user.full-reset':'Acesso redefinido por completo', 'user.email.pending':'Troca de e-mail aguardando confirmação', 'account.email.confirmed':'Novo e-mail confirmado', 'recovery.reset':'Senha redefinida pelo link', 'account.invite.accepted':'Senha criada pelo convite', 'mail.connect':'E-mails automáticos ligados', 'mail.disable':'E-mails automáticos desligados', 'mail.council':'Avisos do Conselho por e-mail alterados', 'account.mfa.email-reset':'Autenticador trocado pelo e-mail', 'account.mfa.enabled':'Autenticador cadastrado', 'account.password':'Senha alterada', 'user.update':'Usuário atualizado', 'user.invite':'Convite reenviado', 'config.update':'Conteúdo atualizado', 'recovery.password':'Redefinição solicitada', 'recovery.username':'Usuário solicitado' };
     const activityLabel = item => activityLabels[item.action] || item.action;
     const activityDate = item => new Date(item.at).toLocaleString('pt-BR');
     document.querySelector('#users-activity').innerHTML = result.activity?.length ? result.activity.map(item => `<div><strong>${escapeHtml(activityLabel(item))}</strong><span>${escapeHtml(item.actor)} · ${activityDate(item)}</span></div>`).join('') : '<p>Nenhuma atividade recente.</p>';
@@ -1168,6 +1255,7 @@ function editUser(user = null) {
   document.querySelector('#user-active').value = String(user?.active !== false);
   document.querySelector('#user-active-row').hidden = !user;
   document.querySelector('#delete-user').hidden = !user || user.id === sessionAccountId;
+  document.querySelector('#full-reset-user').hidden = !user || !user.active || !user.ready || user.id === sessionAccountId;
   document.querySelector('#user-delivery-row').hidden = Boolean(user);
   const emailOption = document.querySelector('#user-delivery option[value="email"]');
   emailOption.disabled = !mailAvailable;
@@ -1200,13 +1288,33 @@ document.querySelector('#delete-user').addEventListener('click', async () => {
     say(document.querySelector('#users-message'), `${user.name} foi excluído.`, 'success');
   } catch (error) { say(status, error.message, 'error'); }
 });
+// Perdeu senha e autenticador juntos: só depois de conferir a identidade pessoalmente.
+document.querySelector('#full-reset-user').addEventListener('click', async () => {
+  const user = document.querySelector('#users-list')._users?.find(item => item.id === editingUserId);
+  if (!user) return;
+  if (!confirm(`Redefinir por completo o acesso de ${user.name}?\n\nUse só quando a pessoa perdeu a senha E o autenticador, e depois de conferir a identidade dela pessoalmente (documento com foto).\n\nA senha e o autenticador atuais deixam de valer, as sessões abertas são encerradas e aparece um link para você entregar em mãos.`)) return;
+  const status = document.querySelector('#user-editor-message');
+  say(status, 'Redefinindo…', 'progress');
+  try {
+    const result = await request('/api/admin/users', { method:'POST', body:JSON.stringify({ action:'full-reset', id:user.id }) });
+    document.querySelector('#user-editor').hidden = true;
+    await loadUsers();
+    showManualLink(result.url, result.expiresInHours, 'full');
+    say(document.querySelector('#users-message'), 'Acesso redefinido. Entregue o link pessoalmente; ele não foi enviado por e-mail.', 'success');
+  } catch (error) { say(status, error.message, 'error'); }
+});
 document.querySelector('#cancel-user').addEventListener('click', () => { document.querySelector('#user-editor').hidden = true; });
 function showManualLink(url, hours, kind = 'password') {
   const container = document.querySelector('#manual-access-link');
-  document.querySelector('#manual-access-title').textContent = kind === 'mfa' ? 'Link para trocar o autenticador' : 'Link de acesso temporário';
-  document.querySelector('#manual-access-text').textContent = kind === 'mfa'
-    ? 'Envie à pessoa. Ao abrir, ela confirma a própria senha e cadastra outro autenticador. Sem a senha dela, o link não funciona.'
-    : 'Confirme a identidade da pessoa antes de entregar. O link aparece somente agora; quem o receber poderá definir uma nova senha.';
+  const texts = {
+    mfa: ['Link para trocar o autenticador', 'Envie à pessoa. Ao abrir, ela confirma a própria senha e cadastra outro autenticador. Sem a senha dela, o link não funciona.'],
+    email: ['Link para confirmar o novo e-mail', 'O envio automático está desligado. Entregue à pessoa: o e-mail novo só passa a valer quando ela abrir o link.'],
+    full: ['Link para criar a nova senha', 'Entregue em mãos à pessoa cuja identidade você conferiu. Ela cria a senha e cadastra um novo autenticador.'],
+    password: ['Link de acesso temporário', 'Confirme a identidade da pessoa antes de entregar. Para contas com autenticador, o link também pede o código do aplicativo da pessoa.'],
+  };
+  const [title, text] = texts[kind] || texts.password;
+  document.querySelector('#manual-access-title').textContent = title;
+  document.querySelector('#manual-access-text').textContent = text;
   document.querySelector('#manual-access-url').value = url;
   document.querySelector('#manual-access-expiry').textContent = `Válido por ${hours} ${hours === 1 ? 'hora' : 'horas'}; só pode ser usado uma vez. Não envie em grupos ou canais públicos.`;
   container.hidden = false;
@@ -1262,6 +1370,10 @@ document.querySelector('#save-user').addEventListener('click', async () => {
     document.querySelector('#user-editor').hidden = true;
     await loadUsers();
     if (result.url) showManualLink(result.url, result.expiresInHours);
-    say(document.querySelector('#users-message'), editingUserId ? 'Usuário atualizado.' : result.url ? 'Usuário criado. Entregue o link após confirmar a identidade da pessoa.' : 'Usuário criado e convite enviado.', 'success');
+    const pending = result.emailPending;
+    if (pending?.url) showManualLink(pending.url, pending.expiresInHours, 'email');
+    say(document.querySelector('#users-message'), pending
+      ? `Usuário atualizado. O e-mail novo (${pending.email}) só vale depois de confirmado ${pending.emailed ? 'pelo link enviado a ele' : 'pelo link abaixo'}; até lá, continua o anterior.`
+      : editingUserId ? 'Usuário atualizado.' : result.url ? 'Usuário criado. Entregue o link após confirmar a identidade da pessoa.' : 'Usuário criado e convite enviado.', 'success');
   } catch (error) { say(status, error.message, 'error'); await loadUsers(); }
 });

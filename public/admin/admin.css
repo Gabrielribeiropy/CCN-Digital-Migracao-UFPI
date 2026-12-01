@@ -447,3 +447,15 @@ label,.field-grid label{font-size:14px;font-weight:600}
 .read-only [data-settings-panel="account"] input{pointer-events:auto}
 @media(max-width:900px){.settings-grid{grid-template-columns:1fr}}
 @media(max-width:760px){.settings-tabs{width:100%}.settings-tabs button{flex:1 1 auto}.about-editor-row{grid-template-columns:1fr;gap:10px}}
+/* Configurações › E-mails (mesmo modelo do CCN Materiais) */
+.mail-grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:start}
+.mail-steps{display:grid;gap:10px;margin:0;padding:16px 18px 16px 36px;border:1px solid var(--line);border-radius:12px;background:#f7fafd;color:var(--navy);font-size:14px;line-height:1.55}
+.mail-status{display:inline-flex;align-items:center;gap:7px;flex:none;padding:5px 11px;border:1px solid var(--line);border-radius:20px;background:#f4f7fa;color:#53677a;font-size:12px;font-weight:700;white-space:nowrap}
+.mail-status::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor}
+.mail-status.on{border-color:#cdebd8;background:#f3fbf6;color:#17633a}
+.mail-help{margin:0;color:var(--muted);font-size:13px;line-height:1.5}
+.mail-help:empty{display:none}
+.card-actions{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.card-actions [hidden]{display:none}
+.council-mail-form{margin-top:16px}
+@media(max-width:900px){.mail-grid{grid-template-columns:1fr}}

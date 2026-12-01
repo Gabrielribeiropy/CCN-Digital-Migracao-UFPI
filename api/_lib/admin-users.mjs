@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
 import { query, transaction } from './postgres-store.mjs';
-import { institutionalMailSettings, sendInstitutionalMail } from './institutional-mail.mjs';
+import { mailAvailable, sendInstitutionalMail } from './institutional-mail.mjs';
 
 export const ADMIN_AREAS = ['home', 'pages', 'services', 'restricted', 'council', 'news', 'settings'];
 const EMAIL = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
@@ -112,6 +112,18 @@ export async function deleteUser(id) {
   });
 }
 
+// Redefinição completa (perdeu senha e autenticador): apaga a senha e encerra as sessões.
+export async function clearUserPassword(id) {
+  const { rowCount } = await query('UPDATE ccn_admin_users SET password_hash=NULL, auth_version=auth_version+1, updated_at=NOW() WHERE id=$1 AND active=TRUE', [id]);
+  return rowCount === 1;
+}
+
+// Troca de e-mail confirmada pelo link enviado ao endereço novo.
+export async function updateUserEmail(id, email) {
+  const { rowCount } = await query('UPDATE ccn_admin_users SET email=$2, updated_at=NOW() WHERE id=$1 AND active=TRUE', [id, email]);
+  return rowCount === 1;
+}
+
 // Encerra as sessões abertas sem mexer na senha; devolve a nova versão para a sessão que vier a seguir.
 export async function revokeUserSessions(id) {
   const { rows } = await query('UPDATE ccn_admin_users SET auth_version=auth_version+1, updated_at=NOW() WHERE id=$1 AND active=TRUE RETURNING auth_version', [id]);
@@ -130,6 +142,14 @@ export async function issueAccessToken(userId, purpose) {
   return token;
 }
 
+// Confere um link de senha sem gastá-lo (para saber se a tela precisa pedir o autenticador).
+export async function readAccessToken(token) {
+  if (typeof token !== 'string' || !/^[a-zA-Z0-9_-]{40,60}$/.test(token)) return null;
+  const { rows } = await query('SELECT t.user_id, t.purpose FROM ccn_admin_tokens t JOIN ccn_admin_users u ON u.id=t.user_id WHERE t.token_hash=$1 AND t.used_at IS NULL AND t.expires_at>NOW() AND u.active=TRUE', [tokenHash(token)]);
+  return rows[0] ? { userId: rows[0].user_id, purpose: rows[0].purpose } : null;
+}
+
+// Devolve o id da conta quando a senha foi definida; false se o link não vale mais.
 export async function consumeAccessToken(token, password) {
   if (typeof token !== 'string' || !/^[a-zA-Z0-9_-]{40,60}$/.test(token)) return false;
   if (typeof password !== 'string' || password.length < 12 || password.length > 256) throw new Error('Use uma senha de 12 a 256 caracteres.');
@@ -139,7 +159,7 @@ export async function consumeAccessToken(token, password) {
     const result = await q('UPDATE ccn_admin_users SET password_hash=$2, auth_version=auth_version+1, updated_at=NOW() WHERE id=$1 AND active=TRUE', [rows[0].user_id, passwordHash(password)]);
     if (result.rowCount !== 1) return false;
     await q('UPDATE ccn_admin_tokens SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL', [rows[0].user_id]);
-    return true;
+    return rows[0].user_id;
   });
 }
 
@@ -163,7 +183,7 @@ export async function sendAccessEmail(user, purpose, token) {
     name: user.name,
     paragraphs: invite
       ? ['Você foi cadastrado no painel administrativo do aplicativo CCN Digital.', `Seu nome de usuário é ${user.username}. Clique no botão abaixo para criar sua senha. Depois, o painel vai pedir que você cadastre um aplicativo autenticador no celular.`]
-      : ['Recebemos um pedido para redefinir a senha da sua conta no painel CCN Digital.', `Seu nome de usuário é ${user.username}. Clique no botão abaixo para escolher uma nova senha.`],
+      : ['Recebemos um pedido para redefinir a senha da sua conta no painel CCN Digital.', `Seu nome de usuário é ${user.username}. Clique no botão abaixo para escolher uma nova senha. Tenha o celular com o aplicativo autenticador em mãos: o código dele também será pedido.`],
     action: { label: invite ? 'Criar minha senha' : 'Escolher nova senha', url },
     note: `O link é pessoal e vale por ${invite ? '48 horas' : '1 hora'}. Não o encaminhe a outras pessoas.`,
   });
@@ -172,7 +192,7 @@ export async function sendAccessEmail(user, purpose, token) {
 // Aviso opcional de alteração na conta: sem SMTP configurado, nada é enviado e a operação segue normalmente.
 export async function notifyAccountChange(user, subject, content) {
   if (!user?.email) return false;
-  try { institutionalMailSettings(); } catch { return false; }
+  if (!await mailAvailable()) return false;
   try { await sendInstitutionalMail(user.email, subject, { name: user.name, ...content }); return true; }
   catch (error) { console.error('[admin/mail]', error instanceof Error ? error.message : error); return false; }
 }

@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes, randomInt, timingSafeEqual } from 'node:crypto';
 import { deleteKey, getJson, setExpiring, setJson, takeKey } from './kv-store.mjs';
 
 const ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
@@ -178,40 +178,3 @@ export function provisioningUri(secret, username) {
   const label = `CCN Digital:${String(username || 'Administrador').slice(0, 80)}`;
   return `otpauth://totp/${encodeURIComponent(label)}?secret=${secret}&issuer=${encodeURIComponent('CCN Digital')}&algorithm=SHA1&digits=6&period=30`;
 }
-
-// Link para a própria pessoa trocar o autenticador: o administrador só gera o link; quem abre precisa da própria senha.
-// Um link por conta: gerar outro invalida o anterior.
-export const MFA_LINK_HOURS = 24;
-const mfaLinkKey = userId => `ccn-admin:mfa-link:${userId}`;
-const mfaLinkDigest = secret => createHash('sha256').update(secret).digest('hex');
-
-function parseMfaLink(token) {
-  const match = typeof token === 'string' && /^([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})$/i.exec(token);
-  return match ? { userId: match[1].toLowerCase(), secret: match[2] } : null;
-}
-
-export async function createMfaResetLink(userId) {
-  if (!/^[a-f0-9-]{36}$/i.test(userId)) throw new Error('Conta inválida.');
-  const secret = randomBytes(32).toString('base64url');
-  await setExpiring(mfaLinkKey(userId.toLowerCase()), JSON.stringify({ digest: mfaLinkDigest(secret) }), MFA_LINK_HOURS * 3600);
-  return `${userId.toLowerCase()}.${secret}`;
-}
-
-// Confere o link sem gastá-lo: uma senha digitada errada não deve invalidar o link.
-export async function checkMfaResetLink(token) {
-  const parsed = parseMfaLink(token);
-  if (!parsed) return null;
-  const record = await getJson(mfaLinkKey(parsed.userId));
-  if (!record?.digest) return null;
-  const expected = Buffer.from(mfaLinkDigest(parsed.secret));
-  return Buffer.byteLength(record.digest) === expected.length && timingSafeEqual(Buffer.from(record.digest), expected) ? parsed.userId : null;
-}
-
-export async function consumeMfaResetLink(token) {
-  const userId = await checkMfaResetLink(token);
-  if (!userId) return null;
-  // Consumo atômico: dois envios simultâneos do mesmo link não liberam duas sessões.
-  return (await takeKey(mfaLinkKey(userId))) !== null ? userId : null;
-}
-
-export async function discardMfaResetLink(userId) { await deleteKey(mfaLinkKey(userId)); }

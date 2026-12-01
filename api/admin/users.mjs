@@ -1,9 +1,12 @@
 import { currentAdmin } from '../_lib/admin-auth.mjs';
 import { sameOrigin, limitAdminRequest } from '../_lib/admin-request.mjs';
-import { accessLink, ADMIN_AREAS, createUser, deleteUser, issueAccessToken, listUsers, listActivity, logActivity, notifyAccountChange, updateUser, findRecoveryUser, findMailUserById, sendAccessEmail, UserInputError } from '../_lib/admin-users.mjs';
-import { createMfaResetLink, discardMfaResetLink, MFA_LINK_HOURS, mfaIdentity, resetMfa } from '../_lib/admin-mfa.mjs';
-import { institutionalMailSettings } from '../_lib/institutional-mail.mjs';
+import { accessLink, ADMIN_AREAS, clearUserPassword, createUser, deleteUser, issueAccessToken, listUsers, listActivity, logActivity, notifyAccountChange, updateUser, findRecoveryUser, findMailUserById, sendAccessEmail, UserInputError, validateUser } from '../_lib/admin-users.mjs';
+import { mfaIdentity, resetMfa } from '../_lib/admin-mfa.mjs';
+import { createAccountLink, discardAccountLink } from '../_lib/account-links.mjs';
+import { mailAvailable, sendInstitutionalMail } from '../_lib/institutional-mail.mjs';
 
+const MFA_LINK_HOURS = 24;
+const EMAIL_LINK_HOURS = 48;
 const ROLE_LABELS = { admin: 'Administrador', editor: 'Editor de setor', viewer: 'Somente consulta' };
 const AREA_LABELS = { home: 'Início do app', pages: 'Páginas e busca', services: 'Serviços', restricted: 'Acesso restrito', council: 'Conselho Departamental', news: 'Notícias', settings: 'Configurações' };
 
@@ -28,9 +31,8 @@ export default async function handler(request, response) {
   if (request.method === 'GET') {
     if (!process.env.DATABASE_URL) return response.status(503).json({ error: 'O cadastro de usuários ainda não está ativo neste servidor.' });
     try {
-      let mailAvailable = false;
-      try { institutionalMailSettings(); mailAvailable = true; } catch { /* O envio manual continua disponível. */ }
-      return response.status(200).json({ users: await listUsers(), activity: await listActivity(), mailAvailable });
+      // Sem e-mail configurado, o envio manual por link continua disponível.
+      return response.status(200).json({ users: await listUsers(), activity: await listActivity(), mailAvailable: await mailAvailable() });
     }
     catch { return response.status(503).json({ error: 'Usuários temporariamente indisponíveis.' }); }
   }
@@ -47,7 +49,7 @@ export default async function handler(request, response) {
       const recipient = await findMailUserById(id);
       if (!recipient?.active || !recipient.ready) return response.status(404).json({ error: 'Conta ativa não encontrada.' });
       accessLink('check');
-      const url = accessLink(await createMfaResetLink(id), 'mfa');
+      const url = accessLink(await createAccountLink('mfa', id, MFA_LINK_HOURS), 'mfa');
       await logActivity(actor.id || null, 'user.mfa.link', id);
       const emailed = await notifyAccountChange(recipient, 'Troque seu autenticador — CCN Digital', {
         title: 'Trocar o aplicativo autenticador',
@@ -63,9 +65,30 @@ export default async function handler(request, response) {
       if (id === actor.id) return response.status(400).json({ error: 'Não é possível excluir a própria conta.' });
       if (!await deleteUser(id)) return response.status(404).json({ error: 'Usuário não encontrado.' });
       await resetMfa(mfaIdentity('user', { id })).catch(() => {});
-      await discardMfaResetLink(id).catch(() => {});
+      await discardAccountLink('mfa', id).catch(() => {});
+      await discardAccountLink('email', id).catch(() => {});
       await logActivity(actor.id || null, 'user.delete', id);
       return response.status(200).json({ ok: true });
+    }
+    if (request.method === 'POST' && request.body?.action === 'full-reset') {
+      // Perdeu senha e autenticador juntos. Só depois de conferir a identidade pessoalmente:
+      // apaga senha e autenticador, encerra as sessões e gera um link que o administrador entrega em mãos.
+      const id = String(request.body.id || '');
+      if (!/^[a-f0-9-]{36}$/i.test(id) || id === actor.id) return response.status(400).json({ error: 'Não é possível redefinir o próprio acesso por aqui.' });
+      const recipient = await findMailUserById(id);
+      if (!recipient?.active) return response.status(404).json({ error: 'Conta ativa não encontrada.' });
+      accessLink('check');
+      if (!await clearUserPassword(id)) return response.status(404).json({ error: 'Conta ativa não encontrada.' });
+      await resetMfa(mfaIdentity('user', { id }));
+      await discardAccountLink('mfa', id).catch(() => {});
+      const token = await issueAccessToken(id, 'invite');
+      await logActivity(actor.id || null, 'user.full-reset', id);
+      await notifyAccountChange(recipient, 'Seu acesso foi redefinido — CCN Digital', {
+        title: 'Acesso redefinido',
+        paragraphs: ['Um administrador redefiniu por completo o acesso da sua conta no painel CCN Digital: a senha e o autenticador antigos deixaram de valer e as sessões abertas foram encerradas.', 'O link para criar a nova senha é entregue pessoalmente pelo administrador; ele não é enviado por e-mail.'],
+        note: 'Se você não pediu isso, avise a coordenação do CCN imediatamente.',
+      });
+      return response.status(200).json({ ok: true, url: accessLink(token), expiresInHours: 48 });
     }
     if (request.method === 'POST' && request.body?.action === 'resend') {
       const recipient = await findMailUserById(String(request.body.id || ''));
@@ -87,8 +110,7 @@ export default async function handler(request, response) {
     if (request.method === 'POST' && request.body?.action !== 'update') {
       const delivery = request.body?.delivery === 'manual' ? 'manual' : 'email';
       if (delivery === 'email') {
-        try { institutionalMailSettings(); }
-        catch { return response.status(400).json({ error: 'O envio por e-mail não está disponível. Em "Entrega do primeiro acesso", escolha "Gerar link para entrega pessoal".' }); }
+        if (!await mailAvailable()) return response.status(400).json({ error: 'O envio por e-mail não está disponível. Em "Entrega do primeiro acesso", escolha "Gerar link para entrega pessoal".' });
       }
       accessLink('check');
       const id = await createUser(request.body);
@@ -106,11 +128,42 @@ export default async function handler(request, response) {
     const id = String(request.body?.id || '');
     if (!/^[a-f0-9-]{36}$/i.test(id)) return response.status(400).json({ error: 'Usuário inválido.' });
     if (id === actor.id && (request.body.active === false || request.body.role !== 'admin')) return response.status(400).json({ error: 'Não é possível remover o próprio acesso administrativo.' });
-    const updated = await updateUser(id, request.body);
+    const before = await findMailUserById(id);
+    if (!before) return response.status(404).json({ error: 'Usuário não encontrado.' });
+    const wanted = validateUser(request.body).email;
+    // Em conta já ativa, o e-mail novo só vale depois que o dono dele confirmar pelo link.
+    // Isso impede que alguém troque o e-mail para receber a recuperação de senha no lugar da pessoa.
+    const emailPending = before.ready && wanted.toLowerCase() !== String(before.email || '').toLowerCase();
+    if (emailPending) {
+      const taken = await findRecoveryUser(wanted);
+      if (taken && taken.id !== id) return response.status(409).json({ error: 'Usuário ou e-mail já cadastrado.' });
+      accessLink('check');
+    }
+    const updated = await updateUser(id, emailPending ? { ...request.body, email: before.email } : request.body);
     if (!updated) return response.status(404).json({ error: 'Usuário não encontrado.' });
     await logActivity(actor.id || null, 'user.update', id);
     await notifyAccountChange(await findMailUserById(id), 'Seu acesso foi atualizado — CCN Digital', accessSummary(request.body));
-    return response.status(200).json({ ok: true });
+    if (!emailPending) return response.status(200).json({ ok: true });
+    const url = accessLink(await createAccountLink('email', id, EMAIL_LINK_HOURS, { email: wanted }), 'email');
+    await logActivity(actor.id || null, 'user.email.pending', id);
+    await notifyAccountChange(before, 'Pedido de troca de e-mail — CCN Digital', {
+      title: 'Pedido de troca de e-mail',
+      paragraphs: [`Um administrador pediu para trocar o e-mail da sua conta (${before.username}) para ${wanted}. A troca só vale depois de confirmada pelo link enviado ao novo endereço.`],
+      note: 'Se você não reconhece este pedido, avise a coordenação do CCN.',
+    });
+    let emailed = false;
+    if (await mailAvailable()) {
+      try {
+        await sendInstitutionalMail(wanted, 'Confirme seu e-mail — CCN Digital', {
+          title: 'Confirme seu novo e-mail', name: before.name,
+          paragraphs: [`Este endereço foi indicado como o novo e-mail da conta ${before.username} no painel CCN Digital.`, 'Clique no botão para confirmar. Até lá, avisos e recuperação de acesso continuam indo para o e-mail antigo.'],
+          action: { label: 'Confirmar e-mail', url },
+          note: `O link vale por ${EMAIL_LINK_HOURS} horas. Se você não esperava esta mensagem, ignore-a.`,
+        });
+        emailed = true;
+      } catch (error) { console.error('[admin/users]', error instanceof Error ? error.message : error); }
+    }
+    return response.status(200).json({ ok: true, emailPending: { email: wanted, emailed, url: emailed ? null : url, expiresInHours: EMAIL_LINK_HOURS } });
   } catch (error) {
     if (error?.code === '23505') return response.status(409).json({ error: 'Usuário ou e-mail já cadastrado.' });
     if (error instanceof UserInputError) return response.status(400).json({ error: error.message });

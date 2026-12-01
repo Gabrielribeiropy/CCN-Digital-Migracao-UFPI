@@ -16,6 +16,7 @@ import diagnostics from '../api/admin/diagnostics.mjs';
 import users from '../api/admin/users.mjs';
 import recovery from '../api/admin/recovery.mjs';
 import { sharedAdminRoutes } from '../api/_lib/shared-admin-routes.mjs';
+import { sendCouncilMail } from '../api/_lib/council-mail.mjs';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const handlers = new Map([
@@ -130,4 +131,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   const host = process.env.HOST || '127.0.0.1';
   const port = Number(process.env.PORT || 3000);
   createCcnServer().listen(port, host, () => { console.log(`CCN Digital: ${host}:${port}`); });
+  // Avisos de fim de mandato por e-mail: confere de hora em hora; cada aviso sai uma vez por etapa (30 e 7 dias).
+  const councilMail = () => sendCouncilMail().then(result => { if (result.status === 'sent' || result.status === 'failed') console.log(`[council-mail] ${result.status}: ${result.items} aviso(s), ${result.recipients} destinatário(s)`); })
+    .catch(error => console.error('[council-mail]', error instanceof Error ? error.message : error));
+  setTimeout(councilMail, 60_000).unref();
+  setInterval(councilMail, 60 * 60 * 1000).unref();
 }

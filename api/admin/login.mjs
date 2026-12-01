@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { clearLoginAttempts, reserveLoginAttempt } from '../_lib/kv-store.mjs';
 import { authenticateUser, findMailUserById, logActivity, notifyAccountChange } from '../_lib/admin-users.mjs';
 import { createEmailRecoveryCode, mfaAvailable, mfaIdentity, mfaRequired, readMfaSecret, resetMfa, useBackupCode, useEmailRecoveryCode, verifyTotp } from '../_lib/admin-mfa.mjs';
-import { institutionalMailSettings, sendInstitutionalMail } from '../_lib/institutional-mail.mjs';
+import { mailAvailable, sendInstitutionalMail } from '../_lib/institutional-mail.mjs';
 
 function attemptKey(request) {
   // A Vercel sobrescreve este cabeçalho e impede que o cliente escolha outro IP.
@@ -25,8 +25,7 @@ async function emailRecovery(request, response, action, role, account, code) {
   if (!await readMfaSecret(identity)) return response.status(400).json({ ...keep, error: 'Esta conta ainda não tem autenticador cadastrado.' });
   const user = await findMailUserById(account.id);
   if (action === 'mfa-email-send') {
-    try { institutionalMailSettings(); }
-    catch { return response.status(503).json({ ...keep, error: 'O envio de e-mail ainda não está configurado no servidor. Peça a um administrador para redefinir seu autenticador em "Usuários e permissões".' }); }
+    if (!await mailAvailable()) return response.status(503).json({ ...keep, error: 'O envio de e-mail ainda não está configurado. Peça a um administrador o link para trocar o autenticador (Configurações › Usuários e permissões).' });
     await sendInstitutionalMail(user.email, 'Código para trocar o autenticador — CCN Digital', {
       title: 'Código de verificação', name: user.name,
       paragraphs: ['Recebemos um pedido para trocar o aplicativo autenticador da sua conta no painel CCN Digital.', 'Digite o código abaixo na tela do painel. Em seguida, você vai cadastrar o autenticador novamente.'],
